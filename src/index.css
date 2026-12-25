@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-serif: 'Playfair Display', Georgia, Cambria, serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+}
+
+/* Ensure React Flow canvas uses explicit template color rather than prefers-color-scheme */
+.react-flow {
+  --xy-background-color-default: transparent;
+}
+
+/* Deterministic layer stacking inside React Flow viewport so dynamic SVG backdrops sit cleanly beneath edges & nodes */
+.react-flow__viewport > .family-svg-backdrop {
+  z-index: 0;
+}
+
+.react-flow__edges {
+  z-index: 1;
+}
+
+.react-flow__nodes {
+  z-index: 2;
+}
+
+.react-flow__edgelabel-renderer {
+  z-index: 3;
+}
+
+/* Polish React Flow controls styling */
+.react-flow__controls {
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  background: transparent !important;
+  border-bottom-color: rgba(148, 163, 184, 0.25) !important;
+  color: #334155 !important;
+}
+
+.dark .react-flow__controls-button {
+  color: #cbd5e1 !important;
+}
+
+.react-flow__controls-button:hover {
+  background: rgba(148, 163, 184, 0.14) !important;
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 150ms ease-out;
+}
