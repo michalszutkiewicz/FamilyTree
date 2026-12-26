@@ -30,3 +30,5 @@ exports/
 *.jpg
 *.jpeg
 *.webp
+!public/favicon-16x16.png
+!src/assets/familytree-logo.png
