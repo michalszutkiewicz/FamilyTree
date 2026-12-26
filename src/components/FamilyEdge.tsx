@@ -17,6 +17,7 @@ export interface PartnerEdgeData extends Record<string, unknown> {
   marriageDate?: string;
   coupleLabel?: string;
   strokeColor: string;
+  strokeWidth?: number;
   onDelete: (relationshipIds: string[]) => void;
   onUpdateMarriageDate: (marriageDate?: string) => void;
 }
@@ -36,6 +37,7 @@ export interface FamilyDropEdgeData extends Record<string, unknown> {
   drawTrunk: boolean;
   drawBus: boolean;
   strokeColor: string;
+  strokeWidth?: number;
   haloColor?: string;
   onDelete: (relationshipIds: string[]) => void;
 }
@@ -90,6 +92,15 @@ function FamilyEdgeComponent({
 
   const baseColor = data.strokeColor;
   const activeColor = selected ? '#10b981' : baseColor;
+  const baseStrokeWidth = data.strokeWidth ?? 2;
+  const selectedStrokeWidth = baseStrokeWidth + 0.75;
+  const junctionRadius = baseStrokeWidth <= 1.5 ? 2.2 : 2.8;
+  const childDotRadius = baseStrokeWidth <= 1.5 ? 2.0 : 2.5;
+  const pillStyle = {
+    backgroundColor: 'var(--poster-pill-bg)',
+    borderColor: 'var(--poster-pill-border)',
+    color: 'var(--poster-pill-text)',
+  };
 
   // 1. Classic Straight Horizontal Partner Line + Discreet Marriage Year + Quick Inline Editor
   if (data.kind === 'partner') {
@@ -118,10 +129,12 @@ function FamilyEdgeComponent({
             d={edgePath}
             fill="none"
             stroke={activeColor}
-            strokeWidth={selected ? 2.75 : 2}
+            strokeWidth={selected ? selectedStrokeWidth : baseStrokeWidth}
             strokeLinecap="square"
           />
-          {data.hasChildren && <circle cx={midX} cy={midY} r={3} fill={activeColor} />}
+          {data.hasChildren && (
+            <circle cx={midX} cy={midY} r={junctionRadius} fill={activeColor} />
+          )}
         </g>
 
         <EdgeLabelRenderer>
@@ -147,9 +160,10 @@ function FamilyEdgeComponent({
                   setMarriageDraft(data.marriageDate ?? '');
                   setIsEditingMarriage(true);
                 }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#6b4f3a]/30 bg-[#faf8f5]/95 px-2 py-0.5 text-[10px] font-medium tracking-wide text-[#4a3728] shadow-2xs backdrop-blur-xs transition hover:border-[#4a3728]/60 hover:bg-white dark:border-[#b99f89]/30 dark:bg-slate-900/95 dark:text-[#d7c4b3] dark:hover:bg-slate-800"
+                style={pillStyle}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium tracking-wide shadow-2xs backdrop-blur-xs transition hover:opacity-90"
               >
-                <RingsIcon className="h-2.5 w-3.5 text-[#6b4f3a] dark:text-[#c8ae98]" />
+                <RingsIcon className="h-2.5 w-3.5 opacity-80" />
                 <span>{marriageYear}</span>
               </button>
             </div>
@@ -166,7 +180,7 @@ function FamilyEdgeComponent({
               }}
               onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
-              className="nodrag nopan flex items-center gap-1.5"
+              className="nodrag nopan poster-edit-chrome flex items-center gap-1.5"
             >
               <button
                 type="button"
@@ -218,7 +232,7 @@ function FamilyEdgeComponent({
               onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className="nodrag nopan w-64 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              className="nodrag nopan poster-edit-chrome w-64 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900"
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
@@ -327,7 +341,7 @@ function FamilyEdgeComponent({
             d={fallbackPath}
             fill="none"
             stroke={activeColor}
-            strokeWidth={selected ? 2.75 : 2}
+            strokeWidth={selected ? selectedStrokeWidth : baseStrokeWidth}
             strokeDasharray={isAdoptive ? '6 4' : undefined}
           />
         </g>
@@ -343,7 +357,10 @@ function FamilyEdgeComponent({
               }}
               className="nodrag nopan"
             >
-              <span className="inline-flex items-center rounded-full border border-[#6b4f3a]/35 bg-[#faf8f5]/95 px-2.5 py-0.5 text-[10px] font-medium text-[#4a3728] shadow-2xs dark:border-[#b99f89]/35 dark:bg-slate-900/95 dark:text-[#d7c4b3]">
+              <span
+                style={pillStyle}
+                className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium shadow-2xs"
+              >
                 adopcja
               </span>
             </div>
@@ -359,7 +376,7 @@ function FamilyEdgeComponent({
               }}
               onPointerDown={(e) => e.stopPropagation()}
               onMouseDown={(e) => e.stopPropagation()}
-              className="nodrag nopan"
+              className="nodrag nopan poster-edit-chrome"
             >
               <button
                 type="button"
@@ -418,7 +435,7 @@ function FamilyEdgeComponent({
               d={trunkPath}
               fill="none"
               stroke={baseColor}
-              strokeWidth={2}
+              strokeWidth={baseStrokeWidth}
               strokeLinecap="square"
               style={{ pointerEvents: 'none' }}
             />
@@ -443,14 +460,14 @@ function FamilyEdgeComponent({
               d={busPath}
               fill="none"
               stroke={baseColor}
-              strokeWidth={2}
+              strokeWidth={baseStrokeWidth}
               strokeLinecap="square"
               style={{ pointerEvents: 'none' }}
             />
             <circle
               cx={trunkX}
               cy={busY}
-              r={2.8}
+              r={junctionRadius}
               fill={baseColor}
               style={{ pointerEvents: 'none' }}
             />
@@ -485,7 +502,7 @@ function FamilyEdgeComponent({
             d={selectedHighlightPath}
             fill="none"
             stroke="#10b981"
-            strokeWidth={2.75}
+            strokeWidth={selectedStrokeWidth}
             strokeDasharray={isAdoptive ? '6 4' : undefined}
             strokeLinejoin="miter"
           />
@@ -498,7 +515,7 @@ function FamilyEdgeComponent({
             d={childRisePath}
             fill="none"
             stroke={baseColor}
-            strokeWidth={2}
+            strokeWidth={baseStrokeWidth}
             strokeDasharray={isAdoptive ? '6 4' : undefined}
             strokeLinecap="butt"
           />
@@ -509,7 +526,7 @@ function FamilyEdgeComponent({
           <circle
             cx={childX}
             cy={busY}
-            r={2.5}
+            r={childDotRadius}
             fill={selected ? '#10b981' : baseColor}
             style={{ pointerEvents: 'none' }}
           />
@@ -527,7 +544,10 @@ function FamilyEdgeComponent({
             }}
             className="nodrag nopan"
           >
-            <span className="inline-flex items-center rounded-full border border-[#6b4f3a]/35 bg-[#faf8f5]/95 px-2.5 py-0.5 text-[10px] font-medium tracking-wide text-[#4a3728] shadow-2xs backdrop-blur-xs dark:border-[#b99f89]/35 dark:bg-slate-900/95 dark:text-[#d7c4b3]">
+            <span
+              style={pillStyle}
+              className="inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-medium tracking-wide shadow-2xs backdrop-blur-xs"
+            >
               adopcja
             </span>
           </div>
@@ -543,7 +563,7 @@ function FamilyEdgeComponent({
             }}
             onPointerDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
-            className="nodrag nopan"
+            className="nodrag nopan poster-edit-chrome"
           >
             <button
               type="button"

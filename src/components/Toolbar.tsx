@@ -3,22 +3,29 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  Download,
   FolderOpen,
   GitBranch,
   GitFork,
   Heart,
-  Leaf,
   Loader2,
   Map as MapIcon,
   Moon,
   Palette,
   Plus,
   Search,
+  Sparkles,
   Sun,
   Trees,
   X,
 } from 'lucide-react';
-import type { BackgroundTemplate, CardShape, Person, Relationship, TreeSettings } from '../types/family';
+import type {
+  BackgroundTemplate,
+  CardShape,
+  Person,
+  Relationship,
+  TreeSettings,
+} from '../types/family';
 import { formatLifespan, getInitials } from '../utils/dates';
 import { buildBranchOptions } from '../utils/subtreeFilter';
 import {
@@ -26,6 +33,7 @@ import {
   COLOR_TAGS,
   EDGE_COLOR_PRESETS,
   getBackgroundTemplateMeta,
+  isPosterTemplate,
 } from '../utils/styles';
 
 interface ToolbarProps {
@@ -41,6 +49,7 @@ interface ToolbarProps {
   onSelectSearchResult: (personId: string) => void;
   onSelectSubtreeRoot: (rootPersonIds: string[] | null) => void;
   onOpenCalendar: () => void;
+  onOpenPrintModal: () => void;
   onOpenTreeManager: () => void;
   onAutoLayout: () => void;
   onUpdateSettings: (partial: Partial<TreeSettings>) => void;
@@ -59,22 +68,23 @@ export function Toolbar({
   onSelectSearchResult,
   onSelectSubtreeRoot,
   onOpenCalendar,
+  onOpenPrintModal,
   onOpenTreeManager,
   onAutoLayout,
   onUpdateSettings,
 }: ToolbarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [isBranchOpen, setIsBranchOpen] = useState(false);
-  const [isBgOpen, setIsBgOpen] = useState(false);
-  const [isStyleOpen, setIsStyleOpen] = useState(false);
+  const [isLayoutOpen, setIsLayoutOpen] = useState(false);
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
 
   const searchRef = useRef<HTMLDivElement | null>(null);
-  const branchRef = useRef<HTMLDivElement | null>(null);
-  const bgRef = useRef<HTMLDivElement | null>(null);
-  const styleRef = useRef<HTMLDivElement | null>(null);
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const filterRef = useRef<HTMLDivElement | null>(null);
+  const appearanceRef = useRef<HTMLDivElement | null>(null);
 
-  const activeBgMeta = getBackgroundTemplateMeta(settings.backgroundTemplate);
+  const activeThemeMeta = getBackgroundTemplateMeta(settings.backgroundTemplate);
   const branchOptions = useMemo(
     () => buildBranchOptions(people, relationships),
     [people, relationships]
@@ -82,25 +92,45 @@ export function Toolbar({
 
   const activeRootKey = subtreeRootIds ? [...subtreeRootIds].sort().join('::') : null;
 
-  // Close popovers on outside click
+  const closeAllPopovers = () => {
+    setIsLayoutOpen(false);
+    setIsFilterOpen(false);
+    setIsAppearanceOpen(false);
+  };
+
+  // Close popovers on outside click or Escape
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as Node;
       if (searchRef.current && !searchRef.current.contains(target)) {
         setIsSearchOpen(false);
       }
-      if (branchRef.current && !branchRef.current.contains(target)) {
-        setIsBranchOpen(false);
+      if (layoutRef.current && !layoutRef.current.contains(target)) {
+        setIsLayoutOpen(false);
       }
-      if (bgRef.current && !bgRef.current.contains(target)) {
-        setIsBgOpen(false);
+      if (filterRef.current && !filterRef.current.contains(target)) {
+        setIsFilterOpen(false);
       }
-      if (styleRef.current && !styleRef.current.contains(target)) {
-        setIsStyleOpen(false);
+      if (appearanceRef.current && !appearanceRef.current.contains(target)) {
+        setIsAppearanceOpen(false);
       }
     };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsSearchOpen(false);
+        setIsLayoutOpen(false);
+        setIsFilterOpen(false);
+        setIsAppearanceOpen(false);
+      }
+    };
+
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
   const searchResults = useMemo(() => {
@@ -145,7 +175,7 @@ export function Toolbar({
       </div>
 
       {/* Search Bar */}
-      <div ref={searchRef} className="relative order-3 w-full sm:order-2 sm:w-64 md:w-72">
+      <div ref={searchRef} className="relative order-3 w-full sm:order-2 sm:w-56 md:w-64 xl:w-72">
         <div className="relative flex items-center">
           <Search className="pointer-events-none absolute left-3 h-4 w-4 text-slate-400" />
           <input
@@ -229,74 +259,135 @@ export function Toolbar({
         )}
       </div>
 
-      {/* Action Buttons */}
+      {/* Action Buttons (exact order: + Dodaj osobę -> Układ -> Filtr widoku -> Kalendarz -> Wygląd -> Eksport -> Projekty) */}
       <div className="order-2 flex items-center gap-1.5 sm:order-3">
-        {/* Add Person */}
+        {/* 1. + Dodaj osobę */}
         <button
           type="button"
-          onClick={onAddPerson}
+          onClick={() => {
+            closeAllPopovers();
+            onAddPerson();
+          }}
           className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
         >
           <Plus className="h-4 w-4" />
           <span className="hidden md:inline">Dodaj osobę</span>
         </button>
 
-        {/* Auto-layout */}
-        <button
-          type="button"
-          onClick={onAutoLayout}
-          disabled={people.length === 0}
-          title="Automatycznie wyrównaj pokolenia (algorytm Sugiyama)"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-        >
-          <GitFork className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-          <span className="hidden lg:inline">Auto-układ</span>
-        </button>
-
-        {/* Family Calendar Button ("Kalendarz") */}
-        <button
-          type="button"
-          onClick={onOpenCalendar}
-          disabled={people.length === 0}
-          title="Otwórz całoroczny kalendarz rodzinny"
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-        >
-          <Calendar className="h-4 w-4 text-[#6b4f3a] dark:text-amber-300" />
-          <span className="hidden md:inline">Kalendarz</span>
-        </button>
-
-        {/* Branch View Selector ("Widok gałęzi") */}
-        <div ref={branchRef} className="relative">
+        {/* 2. Układ (dropdown: Wyrównaj automatycznie + Ten sam kolor = ta sama linia) */}
+        <div ref={layoutRef} className="relative">
           <button
             type="button"
             disabled={people.length === 0}
             onClick={() => {
-              setIsBranchOpen((v) => !v);
-              setIsBgOpen(false);
-              setIsStyleOpen(false);
+              setIsLayoutOpen((v) => !v);
+              setIsFilterOpen(false);
+              setIsAppearanceOpen(false);
             }}
-            title="Filtruj widok od wybranej pary lub osoby"
-            aria-label="Widok gałęzi"
+            title="Układ drzewa i reguły automatycznego rozmieszczania"
+            aria-label="Układ"
+            aria-expanded={isLayoutOpen}
             className={[
               'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition disabled:opacity-40',
-              isBranchOpen || activeRootKey
+              isLayoutOpen
+                ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
+            ].join(' ')}
+          >
+            <GitFork className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden lg:inline">Układ</span>
+            <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+          </button>
+
+          {isLayoutOpen && (
+            <div className="absolute top-full left-0 z-50 mt-2 w-72 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+              <div className="mb-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Układ drzewa
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
+                  Automatyczne rozmieszczanie pokoleń od najstarszych na dole
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={people.length === 0}
+                onClick={() => {
+                  onAutoLayout();
+                  setIsLayoutOpen(false);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1f3a2e] px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#2d4c3b] disabled:opacity-40 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Wyrównaj automatycznie
+              </button>
+
+              <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-slate-200/80 pt-3 dark:border-slate-800">
+                <div className="min-w-0">
+                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    Ten sam kolor = ta sama linia
+                  </span>
+                  <span className="block text-[11px] text-slate-400 dark:text-slate-500">
+                    Auto-układ wyrównuje karty wg koloru
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Ten sam kolor = ta sama linia"
+                  aria-checked={settings.groupByColor}
+                  onClick={() => onUpdateSettings({ groupByColor: !settings.groupByColor })}
+                  className={[
+                    'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                    settings.groupByColor ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700',
+                  ].join(' ')}
+                >
+                  <span
+                    className={[
+                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform',
+                      settings.groupByColor ? 'translate-x-4.5' : 'translate-x-1',
+                    ].join(' ')}
+                  />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 3. Filtr widoku (previously Widok gałęzi) */}
+        <div ref={filterRef} className="relative">
+          <button
+            type="button"
+            disabled={people.length === 0}
+            onClick={() => {
+              setIsFilterOpen((v) => !v);
+              setIsLayoutOpen(false);
+              setIsAppearanceOpen(false);
+            }}
+            title="Filtruj widok: całe drzewo lub wybrana gałąź potomków"
+            aria-label="Filtr widoku"
+            aria-expanded={isFilterOpen}
+            className={[
+              'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition disabled:opacity-40',
+              isFilterOpen || activeRootKey
                 ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
             ].join(' ')}
           >
             <GitBranch className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden lg:inline">Widok gałęzi</span>
+            <span className="hidden lg:inline">Filtr widoku</span>
             <ChevronDown className="h-3.5 w-3.5 opacity-60" />
           </button>
 
-          {isBranchOpen && (
-            <div className="absolute top-full right-0 z-50 mt-2 max-h-96 w-80 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          {isFilterOpen && (
+            <div className="absolute top-full left-0 z-50 mt-2 max-h-[min(24rem,calc(100vh-5.5rem))] w-80 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xl dark:border-slate-700 dark:bg-slate-900">
               <div className="mb-2 px-1.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Widok od wybranej pary
+                  Filtr widoku
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-                  Pokazuje wyłącznie potomków i ich małżonków
+                  Całe drzewo lub wybrana gałąź potomków
                 </p>
               </div>
 
@@ -305,7 +396,7 @@ export function Toolbar({
                 type="button"
                 onClick={() => {
                   onSelectSubtreeRoot(null);
-                  setIsBranchOpen(false);
+                  setIsFilterOpen(false);
                 }}
                 className={[
                   'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition',
@@ -339,7 +430,7 @@ export function Toolbar({
                           type="button"
                           onClick={() => {
                             onSelectSubtreeRoot(option.rootPersonIds);
-                            setIsBranchOpen(false);
+                            setIsFilterOpen(false);
                           }}
                           className={[
                             'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition',
@@ -378,7 +469,7 @@ export function Toolbar({
                           type="button"
                           onClick={() => {
                             onSelectSubtreeRoot(option.rootPersonIds);
-                            setIsBranchOpen(false);
+                            setIsFilterOpen(false);
                           }}
                           className={[
                             'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition',
@@ -402,279 +493,300 @@ export function Toolbar({
           )}
         </div>
 
-        {/* Background Template Selector ("Szablon tła") */}
-        <div ref={bgRef} className="relative">
+        {/* 4. Kalendarz */}
+        <button
+          type="button"
+          onClick={() => {
+            closeAllPopovers();
+            onOpenCalendar();
+          }}
+          disabled={people.length === 0}
+          title="Otwórz całoroczny kalendarz rodzinny"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <Calendar className="h-4 w-4 text-[#6b4f3a] dark:text-amber-300" />
+          <span className="hidden lg:inline">Kalendarz</span>
+        </button>
+
+        {/* 5. Wygląd (unified panel: Motyw + Personalizacja + Interfejs) */}
+        <div ref={appearanceRef} className="relative">
           <button
             type="button"
             onClick={() => {
-              setIsBgOpen((v) => !v);
-              setIsBranchOpen(false);
-              setIsStyleOpen(false);
+              setIsAppearanceOpen((v) => !v);
+              setIsLayoutOpen(false);
+              setIsFilterOpen(false);
             }}
-            title={`Szablon tła: ${activeBgMeta.name}`}
-            aria-label="Szablon tła"
+            title={`Wygląd — aktywny motyw: ${activeThemeMeta.name}`}
+            aria-label="Wygląd"
+            aria-expanded={isAppearanceOpen}
             className={[
               'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition',
-              isBgOpen
+              isAppearanceOpen
                 ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
             ].join(' ')}
           >
-            <Leaf className="h-4 w-4 text-[#1f3a2e] dark:text-emerald-400" />
-            <span className="hidden md:inline">Szablon tła</span>
+            <Palette className="h-4 w-4 text-[#1f3a2e] dark:text-emerald-400" />
+            <span className="hidden md:inline">Wygląd</span>
             <ChevronDown className="h-3.5 w-3.5 opacity-60" />
           </button>
 
-          {isBgOpen && (
-            <div className="absolute top-full right-0 z-50 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-3 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-              <div className="mb-2.5 flex items-center justify-between px-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Szablon tła
-                </h3>
-                <div className="flex items-center gap-1" title="Paleta: ciemna zieleń i brąz">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#1f3a2e]" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#2d4c3b]" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#4a3728]" />
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#6b4f3a]" />
+          {isAppearanceOpen && (
+            <div className="absolute top-full right-0 z-50 mt-2 max-h-[calc(100vh-5.5rem)] w-[352px] max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+              {/* Section 1: Motyw */}
+              <div>
+                <div className="mb-2.5 flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Motyw
+                  </h3>
+                  <span className="text-[10px] font-medium text-slate-400">
+                    1 roboczy • 3 prezentowe
+                  </span>
                 </div>
-              </div>
 
-              <div className="space-y-1.5">
-                {BACKGROUND_TEMPLATES.map((tpl) => {
-                  const isActive = settings.backgroundTemplate === tpl.id;
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => {
-                        onUpdateSettings({ backgroundTemplate: tpl.id as BackgroundTemplate });
-                        setIsBgOpen(false);
-                      }}
-                      className={[
-                        'flex w-full items-center gap-3 rounded-xl border p-2.5 text-left transition',
-                        isActive
-                          ? 'border-[#1f3a2e] bg-[#1f3a2e]/5 dark:border-emerald-500 dark:bg-emerald-950/40'
-                          : 'border-slate-200/80 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80',
-                      ].join(' ')}
-                    >
-                      {/* Mini SVG thumbnail preview */}
-                      <div
-                        className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200/80 dark:border-slate-700"
-                        style={{ backgroundColor: tpl.lightBg }}
-                      >
-                        <TemplateMiniPreview template={tpl.id} />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {tpl.name}
-                          </span>
-                          {isActive && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-[#1f3a2e] dark:text-emerald-400" />
-                          )}
-                        </div>
-                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400">
-                          {tpl.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Template Customization Popover */}
-        <div ref={styleRef} className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setIsStyleOpen((v) => !v);
-              setIsBranchOpen(false);
-              setIsBgOpen(false);
-            }}
-            title="Styl kart i linii"
-            className={[
-              'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition',
-              isStyleOpen
-                ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700',
-            ].join(' ')}
-          >
-            <Palette className="h-4 w-4" />
-            <span className="hidden xl:inline">Styl</span>
-          </button>
-
-          {isStyleOpen && (
-            <div className="absolute top-full right-0 z-50 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Personalizacja szablonu
-              </h3>
-
-              {/* Card shape */}
-              <div className="mt-3">
-                <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Kształt kart
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      { id: 'rounded', label: 'Zaokrąglone' },
-                      { id: 'classic', label: 'Klasyczne' },
-                    ] as { id: CardShape; label: string }[]
-                  ).map((option) => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ cardShape: option.id })}
-                      className={[
-                        'rounded-xl border px-3 py-2 text-xs font-medium transition',
-                        settings.cardShape === option.id
-                          ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
-                      ].join(' ')}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Edge line color */}
-              <div className="mt-4">
-                <span className="mb-2 block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Kolor linii łączących
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  {EDGE_COLOR_PRESETS.map((preset) => {
-                    const active = settings.edgeColor.toLowerCase() === preset.value.toLowerCase();
+                <div className="space-y-1.5">
+                  {BACKGROUND_TEMPLATES.map((tpl) => {
+                    const isActive = settings.backgroundTemplate === tpl.id;
                     return (
                       <button
-                        key={preset.value}
+                        key={tpl.id}
                         type="button"
-                        title={preset.label}
-                        onClick={() => onUpdateSettings({ edgeColor: preset.value })}
+                        onClick={() =>
+                          onUpdateSettings({ backgroundTemplate: tpl.id as BackgroundTemplate })
+                        }
                         className={[
-                          'flex h-7 w-7 items-center justify-center rounded-full transition',
-                          active
-                            ? 'scale-110 ring-2 ring-slate-900 ring-offset-2 dark:ring-white dark:ring-offset-slate-900'
-                            : 'hover:scale-105',
+                          'flex w-full items-center gap-3 rounded-xl border p-2 text-left transition',
+                          isActive
+                            ? 'border-[#1f3a2e] bg-[#1f3a2e]/5 dark:border-emerald-500 dark:bg-emerald-950/40'
+                            : 'border-slate-200/80 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/80',
                         ].join(' ')}
-                        style={{ backgroundColor: preset.value }}
                       >
-                        {active && <Check className="h-3.5 w-3.5 text-white" />}
+                        <div
+                          className="relative flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200/80 dark:border-slate-700"
+                          style={{ backgroundColor: tpl.lightBg }}
+                        >
+                          <ThemeMiniPreview template={tpl.id} />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                              {tpl.name}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <span
+                                className={[
+                                  'rounded-full px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide',
+                                  tpl.isPoster
+                                    ? 'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200'
+                                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400',
+                                ].join(' ')}
+                              >
+                                {tpl.badge}
+                              </span>
+                              {isActive && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-[#1f3a2e] dark:text-emerald-400" />
+                              )}
+                            </div>
+                          </div>
+                          <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            {tpl.description}
+                          </p>
+                        </div>
                       </button>
                     );
                   })}
-                  <label
-                    title="Własny kolor linii"
-                    className="relative flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-dashed border-slate-300 text-[10px] font-bold text-slate-500 hover:border-slate-500 dark:border-slate-600"
+                </div>
+              </div>
+
+              {/* Section 2: Personalizacja */}
+              <div className="mt-4 border-t border-slate-200/80 pt-3.5 dark:border-slate-800">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Personalizacja
+                </h3>
+
+                {isPosterTemplate(settings.backgroundTemplate) && (
+                  <p className="mt-2 rounded-xl bg-amber-50/90 px-2.5 py-2 text-[11px] leading-snug text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                    Aktywny jest motyw prezentowy (<strong>{activeThemeMeta.name}</strong>) z własną
+                    typografią i kolorami linii. Kształt kart i kolor linii dotyczą motywu{' '}
+                    <em>Technicznego</em>.
+                  </p>
+                )}
+
+                {/* Card shape */}
+                <div className="mt-3">
+                  <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Kształt kart
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        { id: 'rounded', label: 'Zaokrąglone' },
+                        { id: 'classic', label: 'Klasyczne' },
+                      ] as { id: CardShape; label: string }[]
+                    ).map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        onClick={() => onUpdateSettings({ cardShape: option.id })}
+                        className={[
+                          'rounded-xl border px-3 py-2 text-xs font-medium transition',
+                          settings.cardShape === option.id
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+                        ].join(' ')}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Edge line color */}
+                <div className="mt-3.5">
+                  <span className="mb-2 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Kolor linii łączących
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {EDGE_COLOR_PRESETS.map((preset) => {
+                      const active = settings.edgeColor.toLowerCase() === preset.value.toLowerCase();
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          title={preset.label}
+                          onClick={() => onUpdateSettings({ edgeColor: preset.value })}
+                          className={[
+                            'flex h-7 w-7 items-center justify-center rounded-full transition',
+                            active
+                              ? 'scale-110 ring-2 ring-slate-900 ring-offset-2 dark:ring-white dark:ring-offset-slate-900'
+                              : 'hover:scale-105',
+                          ].join(' ')}
+                          style={{ backgroundColor: preset.value }}
+                        >
+                          {active && <Check className="h-3.5 w-3.5 text-white" />}
+                        </button>
+                      );
+                    })}
+                    <label
+                      title="Własny kolor linii"
+                      className="relative flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-dashed border-slate-300 text-[10px] font-bold text-slate-500 hover:border-slate-500 dark:border-slate-600"
+                    >
+                      +
+                      <input
+                        type="color"
+                        value={settings.edgeColor}
+                        onChange={(e) => onUpdateSettings({ edgeColor: e.target.value })}
+                        className="absolute inset-0 cursor-pointer opacity-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: Interfejs */}
+              <div className="mt-4 space-y-3 border-t border-slate-200/80 pt-3.5 dark:border-slate-800">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Interfejs
+                </h3>
+
+                {/* Light / Dark mode toggle */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                    {settings.theme === 'dark' ? (
+                      <Moon className="h-3.5 w-3.5 text-amber-400" />
+                    ) : (
+                      <Sun className="h-3.5 w-3.5 text-amber-500" />
+                    )}
+                    Tryb ciemny
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Tryb ciemny"
+                    aria-checked={settings.theme === 'dark'}
+                    onClick={() =>
+                      onUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+                    }
+                    className={[
+                      'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                      settings.theme === 'dark'
+                        ? 'bg-emerald-600'
+                        : 'bg-slate-300 dark:bg-slate-700',
+                    ].join(' ')}
                   >
-                    +
-                    <input
-                      type="color"
-                      value={settings.edgeColor}
-                      onChange={(e) => onUpdateSettings({ edgeColor: e.target.value })}
-                      className="absolute inset-0 cursor-pointer opacity-0"
+                    <span
+                      className={[
+                        'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform',
+                        settings.theme === 'dark' ? 'translate-x-4.5' : 'translate-x-1',
+                      ].join(' ')}
                     />
-                  </label>
+                  </button>
                 </div>
-              </div>
 
-              {/* Group by color row toggle */}
-              <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-200/80 pt-3 dark:border-slate-800">
-                <div className="min-w-0">
-                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Ten sam kolor = ta sama linia
+                {/* Minimap toggle */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                    <MapIcon className="h-3.5 w-3.5 text-slate-400" />
+                    Pokaż minimapę
                   </span>
-                  <span className="block text-[10px] text-slate-400 dark:text-slate-500">
-                    Auto-układ wyrównuje karty wg koloru
-                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="Pokaż minimapę"
+                    aria-checked={settings.showMinimap}
+                    onClick={() => onUpdateSettings({ showMinimap: !settings.showMinimap })}
+                    className={[
+                      'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors',
+                      settings.showMinimap ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700',
+                    ].join(' ')}
+                  >
+                    <span
+                      className={[
+                        'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform',
+                        settings.showMinimap ? 'translate-x-4.5' : 'translate-x-1',
+                      ].join(' ')}
+                    />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.groupByColor}
-                  onClick={() => onUpdateSettings({ groupByColor: !settings.groupByColor })}
-                  className={[
-                    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                    settings.groupByColor ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700',
-                  ].join(' ')}
-                >
-                  <span
-                    className={[
-                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform',
-                      settings.groupByColor ? 'translate-x-4.5' : 'translate-x-1',
-                    ].join(' ')}
-                  />
-                </button>
-              </div>
-
-              {/* Minimap toggle */}
-              <div className="mt-4 flex items-center justify-between border-t border-slate-200/80 pt-3 dark:border-slate-800">
-                <span className="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                  <MapIcon className="h-3.5 w-3.5 text-slate-400" />
-                  Pokaż minimapę
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.showMinimap}
-                  onClick={() => onUpdateSettings({ showMinimap: !settings.showMinimap })}
-                  className={[
-                    'relative inline-flex h-5 w-9 items-center rounded-full transition-colors',
-                    settings.showMinimap ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700',
-                  ].join(' ')}
-                >
-                  <span
-                    className={[
-                      'inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform',
-                      settings.showMinimap ? 'translate-x-4.5' : 'translate-x-1',
-                    ].join(' ')}
-                  />
-                </button>
               </div>
             </div>
           )}
         </div>
 
-        {/* Theme Switcher */}
+        {/* 6. Eksport (previously Drukuj) */}
         <button
           type="button"
-          onClick={() =>
-            onUpdateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-          }
-          title={settings.theme === 'dark' ? 'Przełącz na motyw jasny' : 'Przełącz na motyw ciemny'}
-          className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          disabled={people.length === 0}
+          onClick={() => {
+            closeAllPopovers();
+            onOpenPrintModal();
+          }}
+          title="Eksportuj plakat do druku (PDF / PNG)"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-[#1f3a2e]/25 bg-[#1f3a2e]/5 px-2.5 py-2 text-xs font-semibold text-[#1f3a2e] transition hover:bg-[#1f3a2e]/10 disabled:opacity-40 dark:border-emerald-700/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
         >
-          {settings.theme === 'dark' ? (
-            <Sun className="h-4 w-4 text-amber-400" />
+          {isExportingPng ? (
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
           ) : (
-            <Moon className="h-4 w-4 text-slate-600" />
+            <Download className="h-4 w-4" />
           )}
+          <span className="hidden lg:inline">Eksport</span>
         </button>
 
-        {/* File & Multi-Tree Manager Button ("Plik") */}
+        {/* 7. Projekty + saved trees counter (previously Plik) */}
         <button
           type="button"
           onClick={() => {
-            setIsBranchOpen(false);
-            setIsBgOpen(false);
-            setIsStyleOpen(false);
+            closeAllPopovers();
             onOpenTreeManager();
           }}
-          title="Plik: zapisane drzewa, import/eksport JSON i PNG"
+          title="Projekty i zapisane drzewa (JSON)"
           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
         >
-          {isExportingPng ? (
-            <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
-          ) : (
-            <FolderOpen className="h-4 w-4 text-[#1f3a2e] dark:text-emerald-400" />
-          )}
-          <span className="hidden sm:inline">Plik</span>
-          {savedTreesCount > 1 && (
+          <FolderOpen className="h-4 w-4 text-[#1f3a2e] dark:text-emerald-400" />
+          <span className="hidden sm:inline">Projekty</span>
+          {savedTreesCount > 0 && (
             <span className="rounded-full bg-[#1f3a2e]/10 px-1.5 py-0.2 text-[10px] font-bold text-[#1f3a2e] dark:bg-emerald-950 dark:text-emerald-300">
               {savedTreesCount}
             </span>
@@ -685,49 +797,57 @@ export function Toolbar({
   );
 }
 
-function TemplateMiniPreview({ template }: { template: BackgroundTemplate }) {
-  if (template === 'minimal') {
+function ThemeMiniPreview({ template }: { template: BackgroundTemplate }) {
+  if (template === 'technical') {
     return (
-      <svg viewBox="0 0 48 40" className="h-full w-full">
-        <circle cx="12" cy="12" r="1" fill="#b8b0a2" />
-        <circle cx="24" cy="12" r="1" fill="#b8b0a2" />
-        <circle cx="36" cy="12" r="1" fill="#b8b0a2" />
-        <circle cx="12" cy="24" r="1" fill="#b8b0a2" />
-        <circle cx="24" cy="24" r="1" fill="#b8b0a2" />
-        <circle cx="36" cy="24" r="1" fill="#b8b0a2" />
+      <svg viewBox="0 0 52 44" className="h-full w-full">
+        <circle cx="10" cy="10" r="0.9" fill="#c7c0b3" />
+        <circle cx="26" cy="10" r="0.9" fill="#c7c0b3" />
+        <circle cx="42" cy="10" r="0.9" fill="#c7c0b3" />
+        <circle cx="10" cy="34" r="0.9" fill="#c7c0b3" />
+        <circle cx="42" cy="34" r="0.9" fill="#c7c0b3" />
+        <rect x="8" y="13" width="14" height="17" rx="2.5" fill="#ffffff" stroke="#cbd5e1" strokeWidth="1" />
+        <rect x="8" y="13" width="14" height="2.8" rx="1" fill="#10b981" />
+        <rect x="30" y="13" width="14" height="17" rx="2.5" fill="#ffffff" stroke="#cbd5e1" strokeWidth="1" />
+        <rect x="30" y="13" width="14" height="2.8" rx="1" fill="#0ea5e9" />
+        <line x1="22" y1="21.5" x2="30" y2="21.5" stroke="#4a3728" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+  if (template === 'vintage') {
+    return (
+      <svg viewBox="0 0 52 44" className="h-full w-full">
+        <rect x="4" y="4" width="44" height="36" rx="1" fill="none" stroke="#6B543A" strokeWidth="1.1" />
+        <rect x="7" y="7" width="38" height="30" rx="0.5" fill="none" stroke="#8C6D46" strokeWidth="0.65" opacity="0.7" />
+        <line x1="17" y1="12" x2="35" y2="12" stroke="#2E2218" strokeWidth="1.2" opacity="0.75" />
+        <circle cx="18" cy="25" r="4.5" fill="#EAE1D2" stroke="#8C6D46" strokeWidth="1" />
+        <circle cx="34" cy="25" r="4.5" fill="#EAE1D2" stroke="#8C6D46" strokeWidth="1" />
+        <line x1="22.5" y1="25" x2="29.5" y2="25" stroke="#5C4A32" strokeWidth="0.9" />
       </svg>
     );
   }
   if (template === 'botanical') {
     return (
-      <svg viewBox="0 0 48 40" className="h-full w-full">
-        <path d="M 3 3 C 10 5, 14 9, 18 16" fill="none" stroke="#4a3728" strokeWidth="1.2" opacity="0.65" />
-        <ellipse cx="11" cy="7" rx="3.5" ry="1.8" transform="rotate(-20 11 7)" fill="#1f3a2e" opacity="0.55" />
-        <ellipse cx="7" cy="13" rx="3.2" ry="1.6" transform="rotate(60 7 13)" fill="#2d4c3b" opacity="0.55" />
-        <path d="M 45 37 C 38 35, 34 31, 30 24" fill="none" stroke="#4a3728" strokeWidth="1.2" opacity="0.65" />
-        <ellipse cx="37" cy="33" rx="3.5" ry="1.8" transform="rotate(-20 37 33)" fill="#1f3a2e" opacity="0.55" />
-      </svg>
-    );
-  }
-  if (template === 'forest') {
-    return (
-      <svg viewBox="0 0 48 40" className="h-full w-full">
-        <ellipse cx="24" cy="15" rx="15" ry="10" fill="#1f3a2e" opacity="0.22" />
-        <ellipse cx="17" cy="18" rx="9" ry="7" fill="#2d4c3b" opacity="0.2" />
-        <ellipse cx="31" cy="18" rx="9" ry="7" fill="#2d4c3b" opacity="0.2" />
-        <path d="M 21 37 C 22 30, 23 24, 24 18 C 25 24, 26 30, 27 37 Z" fill="#4a3728" opacity="0.55" />
-        <path d="M 24 23 L 15 15 M 24 23 L 33 15" stroke="#4a3728" strokeWidth="1.2" opacity="0.55" />
+      <svg viewBox="0 0 52 44" className="h-full w-full">
+        <rect x="4" y="4" width="44" height="36" rx="1.5" fill="none" stroke="#4A6B53" strokeWidth="0.8" opacity="0.45" />
+        <path d="M 4 5 C 10 6, 14 10, 17 15" fill="none" stroke="#2D4C3B" strokeWidth="1" opacity="0.65" />
+        <ellipse cx="11" cy="8" rx="3.4" ry="1.6" transform="rotate(-18 11 8)" fill="#5F7A61" opacity="0.45" />
+        <path d="M 48 39 C 42 38, 38 34, 35 29" fill="none" stroke="#2D4C3B" strokeWidth="1" opacity="0.65" />
+        <ellipse cx="41" cy="36" rx="3.4" ry="1.6" transform="rotate(-18 41 36)" fill="#5F7A61" opacity="0.45" />
+        <path d="M 14 31 L 14 23 A 4.5 4.5 0 0 1 23 23 L 23 31 Z" fill="#EEF2EC" stroke="#2D4C3B" strokeWidth="1" />
+        <path d="M 29 31 L 29 23 A 4.5 4.5 0 0 1 38 23 L 38 31 Z" fill="#EEF2EC" stroke="#2D4C3B" strokeWidth="1" />
+        <line x1="23" y1="26" x2="29" y2="26" stroke="#4A6B53" strokeWidth="0.9" />
       </svg>
     );
   }
   return (
-    <svg viewBox="0 0 48 40" className="h-full w-full">
-      <rect x="4" y="4" width="40" height="32" rx="1.5" fill="none" stroke="#4a3728" strokeWidth="1" opacity="0.55" />
-      <rect x="7" y="7" width="34" height="26" rx="1" fill="none" stroke="#6b4f3a" strokeWidth="0.7" opacity="0.4" />
-      <circle cx="7" cy="7" r="1.6" fill="#1f3a2e" opacity="0.6" />
-      <circle cx="41" cy="7" r="1.6" fill="#1f3a2e" opacity="0.6" />
-      <circle cx="7" cy="33" r="1.6" fill="#1f3a2e" opacity="0.6" />
-      <circle cx="41" cy="33" r="1.6" fill="#1f3a2e" opacity="0.6" />
+    <svg viewBox="0 0 52 44" className="h-full w-full">
+      <rect x="4" y="4" width="44" height="36" fill="none" stroke="#D4AF37" strokeWidth="1.1" opacity="0.88" />
+      <rect x="7" y="7" width="38" height="30" fill="none" stroke="#D4AF37" strokeWidth="0.6" opacity="0.5" />
+      <line x1="16" y1="12" x2="36" y2="12" stroke="#F3EFE6" strokeWidth="1.2" opacity="0.85" />
+      <circle cx="18" cy="25" r="4.5" fill="#18302A" stroke="#D4AF37" strokeWidth="1" />
+      <circle cx="34" cy="25" r="4.5" fill="#18302A" stroke="#D4AF37" strokeWidth="1" />
+      <line x1="22.5" y1="25" x2="29.5" y2="25" stroke="#D4AF37" strokeWidth="0.9" opacity="0.8" />
     </svg>
   );
 }

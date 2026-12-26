@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { Canvas, type CanvasHandle } from './components/Canvas';
+import { Canvas, type CanvasHandle, type PosterExportOptions } from './components/Canvas';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FamilyCalendarModal } from './components/FamilyCalendarModal';
+import { PrintExportModal } from './components/PrintExportModal';
 import { SidebarEditor, type PendingRelationDraft } from './components/SidebarEditor';
 import { ToastContainer } from './components/ToastContainer';
 import { Toolbar } from './components/Toolbar';
 import { TreeManagerModal } from './components/TreeManagerModal';
 import { useFamilyStore } from './hooks/useFamilyStore';
-import type { ParentChildSubtype, Person, PersonFormValues, Position } from './types/family';
+import type {
+  ParentChildSubtype,
+  Person,
+  PersonFormValues,
+  Position,
+  TreeSettings,
+} from './types/family';
 import { computeGenealogyLayout } from './utils/layout';
 import { filterSubtreeFromRoot, formatRootLabel } from './utils/subtreeFilter';
 
@@ -24,6 +31,7 @@ export function App() {
   const [isClearModalOpen, setIsClearModalOpen] = useState(false);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
   const [isTreeManagerOpen, setIsTreeManagerOpen] = useState(false);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isExportingPng, setIsExportingPng] = useState(false);
 
   // Active branch/subtree filter (pure view filter — never deletes data from IndexedDB)
@@ -230,23 +238,48 @@ export function App() {
     window.setTimeout(() => canvasRef.current?.fitAll(), 120);
   }, [subtreeRootIds, store]);
 
-  const handleExportPng = useCallback(async () => {
-    if (!canvasRef.current) return;
-    setIsExportingPng(true);
-    try {
-      const ok = await canvasRef.current.exportPng();
-      if (ok) {
-        store.addToast('Wyeksportowano drzewo jako obraz PNG.', 'success');
-      } else {
-        store.addToast('Brak osób do wyeksportowania.', 'error');
+  const handleUpdateSettings = useCallback(
+    (partial: Partial<TreeSettings>) => {
+      const switchingTemplate =
+        partial.backgroundTemplate &&
+        partial.backgroundTemplate !== store.settings.backgroundTemplate;
+      store.updateSettings(partial);
+      if (switchingTemplate) {
+        window.setTimeout(() => canvasRef.current?.fitAll(), 140);
       }
-    } catch (err) {
-      console.error(err);
-      store.addToast('Nie udało się wygenerować pliku PNG.', 'error');
-    } finally {
-      setIsExportingPng(false);
-    }
-  }, [store]);
+    },
+    [store]
+  );
+
+  const handleExportPoster = useCallback(
+    async (options: PosterExportOptions) => {
+      if (!canvasRef.current) return;
+      setIsExportingPng(true);
+      try {
+        const ok = await canvasRef.current.exportPoster(options);
+        if (ok) {
+          const msg =
+            options.format === 'pdf'
+              ? `Wyeksportowano plakat PDF (${options.paperSize.toUpperCase()}) gotowy do druku.`
+              : `Wyeksportowano plakat PNG w wysokiej rozdzielczości (${options.pixelRatio}×).`;
+          store.addToast(msg, 'success');
+        } else {
+          store.addToast('Brak osób do wyeksportowania.', 'error');
+        }
+      } catch (err) {
+        console.error(err);
+        store.addToast(
+          options.format === 'pdf'
+            ? 'Nie udało się wygenerować pliku PDF.'
+            : 'Nie udało się wygenerować pliku PNG.',
+          'error'
+        );
+      } finally {
+        setIsExportingPng(false);
+      }
+    },
+    [store]
+  );
 
   const handleImportJsonAsNewTree = useCallback(
     async (file: File) => {
@@ -349,9 +382,10 @@ export function App() {
           onSelectSearchResult={handleSearchSelect}
           onSelectSubtreeRoot={handleSelectSubtreeRoot}
           onOpenCalendar={() => setIsCalendarOpen(true)}
+          onOpenPrintModal={() => setIsPrintModalOpen(true)}
           onOpenTreeManager={() => setIsTreeManagerOpen(true)}
           onAutoLayout={handleAutoLayout}
-          onUpdateSettings={store.updateSettings}
+          onUpdateSettings={handleUpdateSettings}
         />
 
         <main className="relative flex-1 overflow-hidden">
@@ -399,14 +433,13 @@ export function App() {
           />
         </main>
 
-        {/* Multi-Tree File Manager Modal ("Plik") */}
+        {/* Multi-Tree Projects Manager Modal ("Projekty") */}
         <TreeManagerModal
           isOpen={isTreeManagerOpen}
           savedTrees={store.savedTrees}
           activeTreeId={store.activeTreeId}
           activeTreeName={store.activeTreeName}
           activePeopleCount={store.people.length}
-          isExportingPng={isExportingPng}
           onClose={() => setIsTreeManagerOpen(false)}
           onSwitchTree={(id) => void handleSwitchTree(id)}
           onSaveTreeAs={(name, alsoJson) => void store.saveTreeAs(name, alsoJson)}
@@ -415,9 +448,20 @@ export function App() {
           onDeleteTree={(id) => void handleDeleteSavedTree(id)}
           onExportTreeJson={(id) => void store.exportSavedTreeJson(id)}
           onImportJsonAsNewTree={(file) => void handleImportJsonAsNewTree(file)}
-          onExportPng={() => void handleExportPng()}
           onLoadSample={handleLoadSample}
           onRequestClearCurrentTree={() => setIsClearModalOpen(true)}
+        />
+
+        {/* Print & Poster Export Modal (PDF A3/A2 + High-DPI PNG) */}
+        <PrintExportModal
+          isOpen={isPrintModalOpen}
+          activeTreeName={store.activeTreeName}
+          peopleCount={visiblePeople.length}
+          settings={store.settings}
+          isExporting={isExportingPng}
+          onClose={() => setIsPrintModalOpen(false)}
+          onUpdateSettings={handleUpdateSettings}
+          onExport={handleExportPoster}
         />
 
         {/* Full-Year Family Calendar Modal */}

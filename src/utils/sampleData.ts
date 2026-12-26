@@ -6,8 +6,10 @@ export const DEFAULT_SETTINGS: TreeSettings = {
   cardShape: 'rounded',
   edgeColor: '#4a3728',
   showMinimap: true,
-  backgroundTemplate: 'forest',
+  backgroundTemplate: 'technical',
   groupByColor: true,
+  posterTitle: 'Drzewo Genealogiczne',
+  posterSubtitle: 'Rodziny Kowalskich',
 };
 
 export function createSampleFamilyData(): {

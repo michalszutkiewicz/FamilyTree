@@ -115,51 +115,92 @@ export const EDGE_COLOR_PRESETS = [
 export interface BackgroundTemplateOption {
   id: BackgroundTemplate;
   name: string;
+  badge: string;
   description: string;
+  isPoster: boolean;
   lightBg: string;
   darkBg: string;
   dotLight: string;
   dotDark: string;
+  edgeStroke: string;
+  edgeWidth: number;
+  swatchColors: [string, string, string];
 }
 
 export const BACKGROUND_TEMPLATES: BackgroundTemplateOption[] = [
   {
-    id: 'minimal',
-    name: 'Minimalistyczny',
-    description: 'Gładkie tło i delikatna siatka kropek',
+    id: 'technical',
+    name: 'Techniczny',
+    badge: 'Roboczy',
+    description: 'Robocze białe karty z paskami pokoleń i siatką kropek',
+    isPoster: false,
     lightBg: '#faf8f5',
     darkBg: '#0c1112',
     dotLight: '#d8d2c7',
     dotDark: '#1f2928',
+    edgeStroke: '#4a3728',
+    edgeWidth: 2,
+    swatchColors: ['#faf8f5', '#10b981', '#4a3728'],
+  },
+  {
+    id: 'vintage',
+    name: 'Vintage / Pergamin',
+    badge: 'Prezentowy',
+    description: 'Kremowy papier czerpany, podwójna ramka i klasyczny Cormorant',
+    isPoster: true,
+    lightBg: '#F4EFE6',
+    darkBg: '#F4EFE6',
+    dotLight: 'transparent',
+    dotDark: 'transparent',
+    edgeStroke: '#5C4A32',
+    edgeWidth: 1.5,
+    swatchColors: ['#F4EFE6', '#8C6D46', '#2E2218'],
   },
   {
     id: 'botanical',
-    name: 'Botaniczny',
-    description: 'Cienkoliniowe gałązki i liście w narożnikach',
-    lightBg: '#faf8f5',
-    darkBg: '#0b120f',
-    dotLight: '#dcd6cb',
-    dotDark: '#1c2a24',
+    name: 'Botaniczny / Akwarela',
+    badge: 'Prezentowy',
+    description: 'Złamana biel, portrety w łuku, szałwiowe gałązki i font Lora',
+    isPoster: true,
+    lightBg: '#FAF9F6',
+    darkBg: '#FAF9F6',
+    dotLight: 'transparent',
+    dotDark: 'transparent',
+    edgeStroke: '#4A6B53',
+    edgeWidth: 1.5,
+    swatchColors: ['#FAF9F6', '#5F7A61', '#2D4C3B'],
   },
   {
-    id: 'forest',
-    name: 'Leśny / Drzewo Życia',
-    description: 'Dynamiczna sylwetka drzewa dopasowana do kart',
-    lightBg: '#f8f6f1',
-    darkBg: '#0a120f',
-    dotLight: '#dad4c8',
-    dotDark: '#1b2822',
-  },
-  {
-    id: 'parchment',
-    name: 'Pergamin / Ramka',
-    description: 'Klasyczna ramka SVG z ornamentem narożnym',
-    lightBg: '#f6f2e9',
-    darkBg: '#12100e',
-    dotLight: '#dcd5c7',
-    dotDark: '#26211c',
+    id: 'luxury',
+    name: 'Szmaragd i Złoto',
+    badge: 'Prezentowy',
+    description: 'Głęboka butelkowa zieleń, podwójna złota ramka i galowy Cinzel',
+    isPoster: true,
+    lightBg: '#10201C',
+    darkBg: '#10201C',
+    dotLight: 'transparent',
+    dotDark: 'transparent',
+    edgeStroke: 'rgba(212, 175, 55, 0.8)',
+    edgeWidth: 1.5,
+    swatchColors: ['#10201C', '#D4AF37', '#F3EFE6'],
   },
 ];
+
+/**
+ * Migrates legacy template IDs ('minimal', 'forest', 'parchment') cleanly into the new 4-template system.
+ */
+export function normalizeBackgroundTemplate(raw: unknown): BackgroundTemplate {
+  if (raw === 'technical' || raw === 'vintage' || raw === 'botanical' || raw === 'luxury') {
+    return raw;
+  }
+  if (raw === 'parchment') return 'vintage';
+  if (raw === 'forest') return 'botanical';
+  return 'technical';
+}
+
+export function isPosterTemplate(template: BackgroundTemplate): boolean {
+  return template !== 'technical';
+}
 
 export function getBackgroundTemplateMeta(id: BackgroundTemplate): BackgroundTemplateOption {
   return BACKGROUND_TEMPLATES.find((t) => t.id === id) ?? BACKGROUND_TEMPLATES[0];
@@ -170,7 +211,31 @@ export function getCanvasBackgroundColor(
   theme: ThemeMode
 ): string {
   const meta = getBackgroundTemplateMeta(template);
+  // Gift poster templates keep their authentic print palette regardless of UI light/dark chrome
+  if (meta.isPoster) return meta.lightBg;
   return theme === 'dark' ? meta.darkBg : meta.lightBg;
+}
+
+/**
+ * Resolves the effective edge stroke color & width for the active template.
+ * Gift poster templates enforce their own fine-art cohesive ink color & hairline 1.5px width.
+ */
+export function resolveTemplateEdgeAppearance(
+  template: BackgroundTemplate,
+  customEdgeColor: string,
+  theme: ThemeMode
+): { strokeColor: string; strokeWidth: number } {
+  const meta = getBackgroundTemplateMeta(template);
+  if (meta.isPoster) {
+    return {
+      strokeColor: meta.edgeStroke,
+      strokeWidth: meta.edgeWidth,
+    };
+  }
+  return {
+    strokeColor: resolveEdgeStrokeColor(customEdgeColor, theme),
+    strokeWidth: 2,
+  };
 }
 
 /**

@@ -14,7 +14,7 @@ export type CardShape = 'rounded' | 'classic';
 
 export type ThemeMode = 'light' | 'dark';
 
-export type BackgroundTemplate = 'minimal' | 'botanical' | 'forest' | 'parchment';
+export type BackgroundTemplate = 'technical' | 'vintage' | 'botanical' | 'luxury';
 
 export type RelationshipType = 'parent-child' | 'partner';
 
@@ -76,6 +76,8 @@ export interface TreeSettings {
   showMinimap: boolean;
   backgroundTemplate: BackgroundTemplate;
   groupByColor: boolean;
+  posterTitle?: string;
+  posterSubtitle?: string;
 }
 
 export interface FamilyTreeState {

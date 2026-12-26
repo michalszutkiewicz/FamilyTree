@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -14,7 +15,6 @@ import {
   MiniMap,
   ReactFlow,
   getNodesBounds,
-  getViewportForBounds,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -37,16 +37,24 @@ import {
   COLOR_TAGS,
   getBackgroundTemplateMeta,
   getCanvasBackgroundColor,
-  resolveEdgeStrokeColor,
+  isPosterTemplate,
+  resolveTemplateEdgeAppearance,
 } from '../utils/styles';
 import { FamilyEdge, type FamilyFlowEdge } from './FamilyEdge';
 import { PersonNode, type PersonFlowNode, type PersonNodeData } from './PersonNode';
 import { computeBackgroundBounds, TreeBackgroundSvg } from './TreeBackgroundSvg';
 
+export interface PosterExportOptions {
+  format: 'png' | 'pdf';
+  pixelRatio: 3 | 4;
+  paperSize: 'a3' | 'a2';
+  fileName?: string;
+}
+
 export interface CanvasHandle {
   focusPerson: (personId: string, sidebarOpen?: boolean) => void;
   fitAll: () => void;
-  exportPng: () => Promise<boolean>;
+  exportPoster: (options: PosterExportOptions) => Promise<boolean>;
   getMeasuredDimensions: () => Record<string, { width: number; height: number }>;
 }
 
@@ -76,6 +84,25 @@ const edgeTypes = {
   family: FamilyEdge,
 };
 
+function sanitizeFileSlug(name?: string): string {
+  const cleaned = (name ?? 'drzewo-genealogiczne')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'drzewo-genealogiczne';
+}
+
+function waitForNextFrames(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => resolve());
+    });
+  });
+}
+
 export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   {
     people,
@@ -97,12 +124,19 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   ref
 ) {
   const reactFlowInstance = useReactFlow();
+  const canvasRootRef = useRef<HTMLDivElement | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   const personById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const templateMeta = getBackgroundTemplateMeta(settings.backgroundTemplate);
   const canvasBgColor = getCanvasBackgroundColor(settings.backgroundTemplate, settings.theme);
-  const resolvedLegendStroke = resolveEdgeStrokeColor(settings.edgeColor, settings.theme);
+  const isPoster = isPosterTemplate(settings.backgroundTemplate);
+  const isLuxuryDark = settings.backgroundTemplate === 'luxury';
+  const { strokeColor: resolvedLegendStroke } = resolveTemplateEdgeAppearance(
+    settings.backgroundTemplate,
+    settings.edgeColor,
+    settings.theme
+  );
 
   const handleDeleteEdge = useCallback(
     (relationshipIds: string[], edgeId: string) => {
@@ -129,6 +163,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         data: {
           person,
           cardShape: settings.cardShape,
+          backgroundTemplate: settings.backgroundTemplate,
           isHighlighted: person.id === highlightedPersonId,
           onSelect: (id: string) => {
             setSelectedEdgeId(null);
@@ -136,7 +171,14 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
           },
         },
       })),
-    [people, selectedPersonId, highlightedPersonId, settings.cardShape, onSelectPerson]
+    [
+      people,
+      selectedPersonId,
+      highlightedPersonId,
+      settings.cardShape,
+      settings.backgroundTemplate,
+      onSelectPerson,
+    ]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<PersonFlowNode>(mappedNodes);
@@ -146,12 +188,12 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
   }, [mappedNodes, setNodes]);
 
   // Compute orthogonal T-junction & horizontal bus edges directly from live `nodes`
-  // so dragging any card updates T-stems, bus bars, and dynamic SVG backgrounds in real time.
   const computedEdges: FamilyFlowEdge[] = useMemo(
     () =>
       buildOrthogonalFamilyEdges(
         nodes,
         relationships,
+        settings.backgroundTemplate,
         settings.edgeColor,
         settings.theme,
         canvasBgColor,
@@ -162,6 +204,7 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
     [
       nodes,
       relationships,
+      settings.backgroundTemplate,
       settings.edgeColor,
       settings.theme,
       canvasBgColor,
@@ -273,10 +316,24 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         );
       },
       fitAll: () => {
+        const currentNodes = reactFlowInstance.getNodes() as PersonFlowNode[];
+        const bgBounds = computeBackgroundBounds(currentNodes, settings.backgroundTemplate);
+        if (bgBounds) {
+          void reactFlowInstance.fitBounds(
+            {
+              x: bgBounds.x,
+              y: bgBounds.y,
+              width: bgBounds.width,
+              height: bgBounds.height,
+            },
+            { padding: 0.06, duration: 500 }
+          );
+          return;
+        }
         void reactFlowInstance.fitView({
           duration: 500,
           padding: 0.18,
-          maxZoom: 1.0,
+          maxZoom: 0.95,
         });
       },
       getMeasuredDimensions: () => {
@@ -291,67 +348,126 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         }
         return dims;
       },
-      exportPng: async () => {
+      exportPoster: async (options: PosterExportOptions) => {
         const currentNodes = reactFlowInstance.getNodes() as PersonFlowNode[];
         if (currentNodes.length === 0) return false;
 
-        const viewportEl = document.querySelector<HTMLElement>('.react-flow__viewport');
-        if (!viewportEl) return false;
+        const rootEl = canvasRootRef.current;
+        const viewportEl = rootEl?.querySelector<HTMLElement>('.react-flow__viewport');
+        if (!rootEl || !viewportEl) return false;
 
-        const bgBounds =
-          settings.backgroundTemplate !== 'minimal'
-            ? computeBackgroundBounds(currentNodes, settings.backgroundTemplate)
-            : null;
+        // Temporarily hide all editing chrome (handles, controls, minimap, selection rings, banners)
+        setSelectedEdgeId(null);
+        rootEl.classList.add('is-exporting-poster');
 
-        const exportRect = bgBounds
-          ? {
-              x: bgBounds.x,
-              y: bgBounds.y,
-              width: bgBounds.width,
-              height: bgBounds.height,
-            }
-          : getNodesBounds(currentNodes);
+        try {
+          if (document.fonts?.ready) {
+            await document.fonts.ready;
+          }
+          await waitForNextFrames();
 
-        const margin = bgBounds ? 40 : 80;
-        const imageWidth = Math.max(1080, Math.ceil(exportRect.width + margin * 2));
-        const imageHeight = Math.max(720, Math.ceil(exportRect.height + margin * 2));
+          const bgBounds = computeBackgroundBounds(currentNodes, settings.backgroundTemplate);
+          const exportRect = bgBounds
+            ? {
+                x: bgBounds.x,
+                y: bgBounds.y,
+                width: bgBounds.width,
+                height: bgBounds.height,
+              }
+            : getNodesBounds(currentNodes);
 
-        const viewport = getViewportForBounds(
-          exportRect,
-          imageWidth,
-          imageHeight,
-          0.2,
-          1.5,
-          0.04
-        );
+          // Tight clean bleed for framed posters; standard padding for technical layout
+          const margin = bgBounds ? 24 : 72;
+          const imageWidth = Math.ceil(exportRect.width + margin * 2);
+          const imageHeight = Math.ceil(exportRect.height + margin * 2);
 
-        const dataUrl = await toPng(viewportEl, {
-          backgroundColor: canvasBgColor,
-          width: imageWidth,
-          height: imageHeight,
-          pixelRatio: 2,
-          style: {
-            width: `${imageWidth}px`,
-            height: `${imageHeight}px`,
-            transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
-          },
-        });
+          // Guard against browser maximum canvas limits (~8192px) on very large trees
+          const maxDim = Math.max(imageWidth, imageHeight);
+          const maxSafeRatio = Math.floor((8192 / Math.max(1, maxDim)) * 10) / 10;
+          const effectivePixelRatio = Math.max(
+            1.5,
+            Math.min(options.pixelRatio, maxSafeRatio)
+          );
 
-        const link = document.createElement('a');
-        const dateStamp = new Date().toISOString().slice(0, 10);
-        link.download = `drzewo-genealogiczne-${dateStamp}.png`;
-        link.href = dataUrl;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        return true;
+          const tx = Math.round(margin - exportRect.x);
+          const ty = Math.round(margin - exportRect.y);
+
+          const dataUrl = await toPng(viewportEl, {
+            backgroundColor: canvasBgColor,
+            width: imageWidth,
+            height: imageHeight,
+            pixelRatio: effectivePixelRatio,
+            cacheBust: true,
+            filter: (domNode) => {
+              if (!(domNode instanceof HTMLElement)) return true;
+              if (domNode.classList.contains('react-flow__handle')) return false;
+              if (domNode.classList.contains('poster-edit-chrome')) return false;
+              return true;
+            },
+            style: {
+              width: `${imageWidth}px`,
+              height: `${imageHeight}px`,
+              transform: `translate(${tx}px, ${ty}px) scale(1)`,
+              transformOrigin: '0 0',
+            },
+          });
+
+          const slug = sanitizeFileSlug(options.fileName);
+          const dateStamp = new Date().toISOString().slice(0, 10);
+
+          if (options.format === 'png') {
+            const link = document.createElement('a');
+            link.download = `${slug}-${settings.backgroundTemplate}-${dateStamp}.png`;
+            link.href = dataUrl;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            return true;
+          }
+
+          // Print-ready PDF via jsPDF with automatic landscape/portrait orientation & safe print margins
+          const { jsPDF } = await import('jspdf');
+          const orientation = imageWidth >= imageHeight ? 'landscape' : 'portrait';
+          const pdf = new jsPDF({
+            orientation,
+            unit: 'mm',
+            format: options.paperSize,
+            compress: true,
+          });
+
+          const pageW = pdf.internal.pageSize.getWidth();
+          const pageH = pdf.internal.pageSize.getHeight();
+          const marginMm = options.paperSize === 'a2' ? 14 : 10;
+
+          // Fill full sheet with matching paper / emerald tone so print margins look intentional & seamless
+          pdf.setFillColor(canvasBgColor);
+          pdf.rect(0, 0, pageW, pageH, 'F');
+
+          const availW = pageW - marginMm * 2;
+          const availH = pageH - marginMm * 2;
+          const scale = Math.min(availW / imageWidth, availH / imageHeight);
+          const drawW = imageWidth * scale;
+          const drawH = imageHeight * scale;
+          const offsetX = (pageW - drawW) / 2;
+          const offsetY = (pageH - drawH) / 2;
+
+          pdf.addImage(dataUrl, 'PNG', offsetX, offsetY, drawW, drawH, undefined, 'FAST');
+          pdf.save(
+            `${slug}-${settings.backgroundTemplate}-${options.paperSize.toUpperCase()}-${dateStamp}.pdf`
+          );
+          return true;
+        } finally {
+          rootEl.classList.remove('is-exporting-poster');
+        }
       },
     }),
-    [reactFlowInstance, personById, settings.backgroundTemplate, canvasBgColor]
+    [reactFlowInstance, personById, settings.backgroundTemplate, canvasBgColor, isPoster]
   );
 
   return (
     <div
+      ref={canvasRootRef}
+      data-theme={settings.backgroundTemplate}
       className="relative h-full w-full transition-colors duration-300"
       style={{ backgroundColor: canvasBgColor }}
     >
@@ -372,31 +488,40 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         deleteKeyCode={null}
         connectionMode={ConnectionMode.Loose}
         fitView
-        fitViewOptions={{ padding: 0.18, maxZoom: 0.95 }}
-        minZoom={0.2}
+        fitViewOptions={{ padding: 0.2, maxZoom: 0.95 }}
+        minZoom={0.18}
         maxZoom={2}
         proOptions={{ hideAttribution: true }}
         defaultEdgeOptions={{ type: 'family' }}
         style={{ backgroundColor: canvasBgColor }}
       >
-        {/* Dynamic Vector SVG Backdrop Layer inside .react-flow__viewport */}
+        {/* Dynamic Vector Poster Frame + Header inside .react-flow__viewport */}
         <TreeBackgroundSvg
           nodes={nodes}
           template={settings.backgroundTemplate}
           theme={settings.theme}
+          posterTitle={settings.posterTitle}
+          posterSubtitle={settings.posterSubtitle}
         />
 
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={24}
-          size={1.1}
-          color={settings.theme === 'dark' ? templateMeta.dotDark : templateMeta.dotLight}
-        />
+        {/* Dot grid only in Technical (editing) template */}
+        {!isPoster && (
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={24}
+            size={1.1}
+            color={settings.theme === 'dark' ? templateMeta.dotDark : templateMeta.dotLight}
+          />
+        )}
 
         <Controls
           position="bottom-left"
           showInteractive={false}
-          className="!rounded-xl !border !border-slate-200 !bg-white/95 !shadow-md dark:!border-slate-700/80 dark:!bg-slate-900/95"
+          className={
+            isLuxuryDark
+              ? '!rounded-xl !border !border-[#D4AF37]/30 !bg-[#162D27]/95 !shadow-md [&_button]:!text-[#F3EFE6]'
+              : '!rounded-xl !border !border-slate-200 !bg-white/95 !shadow-md dark:!border-slate-700/80 dark:!bg-slate-900/95'
+          }
         />
 
         {settings.showMinimap && people.length > 0 && (
@@ -406,22 +531,33 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             zoomable
             nodeStrokeWidth={2}
             nodeColor={(node) => {
+              if (isLuxuryDark) return '#D4AF37';
+              if (settings.backgroundTemplate === 'vintage') return '#8C6D46';
+              if (settings.backgroundTemplate === 'botanical') return '#2D4C3B';
               const person = (node.data as PersonNodeData | undefined)?.person;
               return person ? (COLOR_TAGS[person.colorTag]?.minimapColor ?? '#94a3b8') : '#94a3b8';
             }}
             maskColor={
-              settings.theme === 'dark' ? 'rgba(11, 17, 20, 0.72)' : 'rgba(246, 242, 233, 0.72)'
+              isLuxuryDark
+                ? 'rgba(11, 23, 20, 0.72)'
+                : settings.theme === 'dark' && !isPoster
+                  ? 'rgba(11, 17, 20, 0.72)'
+                  : 'rgba(246, 242, 233, 0.72)'
             }
-            className="!rounded-xl !border !border-slate-200 !bg-white/95 !shadow-md dark:!border-slate-700/80 dark:!bg-slate-900/95"
+            className={
+              isLuxuryDark
+                ? '!rounded-xl !border !border-[#D4AF37]/30 !bg-[#162D27]/95 !shadow-md'
+                : '!rounded-xl !border !border-slate-200 !bg-white/95 !shadow-md dark:!border-slate-700/80 dark:!bg-slate-900/95'
+            }
           />
         )}
       </ReactFlow>
 
-      {/* Active Subtree Filter Banner */}
+      {/* Active Subtree Filter Banner (automatically hidden during export) */}
       {subtreeFilterLabel && (
         <div
           role="status"
-          className="absolute top-3.5 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#1f3a2e]/25 bg-white/95 py-1.5 pr-2 pl-3.5 text-xs shadow-md backdrop-blur-md dark:border-emerald-700/60 dark:bg-slate-900/95"
+          className="poster-edit-chrome absolute top-3.5 left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#1f3a2e]/25 bg-white/95 py-1.5 pr-2 pl-3.5 text-xs shadow-md backdrop-blur-md dark:border-emerald-700/60 dark:bg-slate-900/95"
         >
           <GitBranch className="h-3.5 w-3.5 shrink-0 text-[#1f3a2e] dark:text-emerald-400" />
           <span className="truncate text-slate-700 dark:text-slate-200">
@@ -444,9 +580,16 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
         </div>
       )}
 
-      {/* Subtle Bottom-Center Legend */}
+      {/* Subtle Bottom-Center Legend (automatically hidden during export) */}
       {people.length > 0 && (
-        <div className="pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-3.5 whitespace-nowrap rounded-full border border-slate-200/90 bg-white/90 px-4 py-1.5 text-[11px] font-medium text-slate-600 shadow-xs backdrop-blur-md md:flex dark:border-slate-700/80 dark:bg-slate-900/90 dark:text-slate-300">
+        <div
+          className={[
+            'poster-edit-chrome pointer-events-none absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center gap-3.5 whitespace-nowrap rounded-full border px-4 py-1.5 text-[11px] font-medium shadow-xs backdrop-blur-md md:flex',
+            isLuxuryDark
+              ? 'border-[#D4AF37]/30 bg-[#162D27]/90 text-[#F3EFE6]/90'
+              : 'border-slate-200/90 bg-white/90 text-slate-600 dark:border-slate-700/80 dark:bg-slate-900/90 dark:text-slate-300',
+          ].join(' ')}
+        >
           <span className="flex shrink-0 items-center gap-1.5">
             <span
               className="inline-block h-0.5 w-4"
@@ -461,7 +604,14 @@ export const Canvas = forwardRef<CanvasHandle, CanvasProps>(function Canvas(
             />
             Adopcja
           </span>
-          <span className="hidden shrink-0 border-l border-slate-200 pl-3 text-slate-400 xl:inline dark:border-slate-700 dark:text-slate-500">
+          <span
+            className={[
+              'hidden shrink-0 border-l pl-3 xl:inline',
+              isLuxuryDark
+                ? 'border-[#D4AF37]/25 text-[#C5A059]'
+                : 'border-slate-200 text-slate-400 dark:border-slate-700 dark:text-slate-500',
+            ].join(' ')}
+          >
             Kliknij linię, aby usunąć (lub Delete)
           </span>
         </div>

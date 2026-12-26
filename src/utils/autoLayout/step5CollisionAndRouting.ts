@@ -1,7 +1,7 @@
 import type { FamilyFlowEdge } from '../../components/FamilyEdge';
 import type { PersonFlowNode } from '../../components/PersonNode';
-import type { Person, Relationship, ThemeMode } from '../../types/family';
-import { resolveEdgeStrokeColor } from '../styles';
+import type { BackgroundTemplate, Person, Relationship, ThemeMode } from '../../types/family';
+import { resolveTemplateEdgeAppearance } from '../styles';
 import { getMemberCenterX, getRequiredHorizontalGap } from './step4BuchheimLayout';
 import {
   CANVAS_MARGIN,
@@ -199,6 +199,7 @@ function pairKey(a: string, b: string): string {
 export function buildOrthogonalFamilyEdges(
   liveNodes: PersonFlowNode[],
   relationships: Relationship[],
+  backgroundTemplate: BackgroundTemplate,
   edgeColor: string,
   theme: ThemeMode,
   canvasBgColor: string,
@@ -217,7 +218,8 @@ export function buildOrthogonalFamilyEdges(
     });
   }
 
-  const resolvedStroke = resolveEdgeStrokeColor(edgeColor, theme);
+  const { strokeColor: resolvedStroke, strokeWidth: resolvedStrokeWidth } =
+    resolveTemplateEdgeAppearance(backgroundTemplate, edgeColor, theme);
 
   const partnerRels: Relationship[] = [];
   const partnerByPair = new Map<string, Relationship>();
@@ -314,6 +316,7 @@ export function buildOrthogonalFamilyEdges(
         marriageDate: rel.marriageDate,
         coupleLabel: leftName && rightName ? `${leftName} i ${rightName}` : undefined,
         strokeColor: resolvedStroke,
+        strokeWidth: resolvedStrokeWidth,
         onDelete: (ids) => onDeleteRelationships(ids, rel.id),
         onUpdateMarriageDate: (date) => onUpdateMarriageDate(rel.id, date),
       },
@@ -375,8 +378,9 @@ export function buildOrthogonalFamilyEdges(
 
     const leftEdgeX = leftRect.x + leftRect.width;
     const rightEdgeX = rightRect.x;
-    const leftMidY = leftRect.y + leftRect.height / 2;
-    const rightMidY = rightRect.y + rightRect.height / 2;
+    const PARTNER_HANDLE_TOP = 82;
+    const leftMidY = leftRect.y + PARTNER_HANDLE_TOP;
+    const rightMidY = rightRect.y + PARTNER_HANDLE_TOP;
 
     const trunkX = Math.round((leftEdgeX + rightEdgeX) / 2);
     const trunkStartY = Math.round((leftMidY + rightMidY) / 2);
@@ -530,6 +534,7 @@ export function buildOrthogonalFamilyEdges(
           drawTrunk: index === 0,
           drawBus: index === 0,
           strokeColor: resolvedStroke,
+          strokeWidth: resolvedStrokeWidth,
           haloColor: canvasBgColor,
           onDelete: (ids) => onDeleteRelationships(ids, edgeId),
         },

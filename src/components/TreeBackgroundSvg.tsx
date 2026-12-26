@@ -16,14 +16,15 @@ export interface SvgBackdropBounds {
 }
 
 /**
- * Computes the dynamic padded bounding box around all current cards so both the live
- * background SVG and PNG export frame the entire family tree cleanly.
+ * Computes the dynamic padded poster frame around all current cards so both the live
+ * backdrop SVG and high-DPI PNG / PDF print exports frame the entire family tree cleanly.
+ * Returns `null` for the working `technical` template (which uses the dot grid only).
  */
 export function computeBackgroundBounds(
   nodes: Pick<PersonFlowNode, 'position' | 'measured'>[],
   template: BackgroundTemplate
 ): SvgBackdropBounds | null {
-  if (nodes.length === 0) return null;
+  if (nodes.length === 0 || template === 'technical') return null;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -41,28 +42,17 @@ export function computeBackgroundBounds(
 
   const contentW = Math.max(NODE_WIDTH, maxX - minX);
   const contentH = Math.max(NODE_HEIGHT, maxY - minY);
+  const centerX = (minX + maxX) / 2;
 
-  let padX = 110;
-  let padTop = 95;
-  let padBottom = 105;
+  // Generous poster margins; top headroom holds the centered poster title & subtitle cleanly
+  const padX = Math.min(220, Math.max(136, Math.round(contentW * 0.095)));
+  const padTop = 238;
+  const padBottom = 118;
 
-  if (template === 'forest') {
-    padX = Math.max(175, Math.round(contentW * 0.22));
-    padTop = Math.max(180, Math.round(contentH * 0.22));
-    padBottom = Math.max(150, Math.round(contentH * 0.18));
-  } else if (template === 'botanical') {
-    padX = Math.max(155, Math.round(contentW * 0.16));
-    padTop = Math.max(125, Math.round(contentH * 0.14));
-    padBottom = Math.max(125, Math.round(contentH * 0.14));
-  } else if (template === 'parchment') {
-    padX = 104;
-    padTop = 88;
-    padBottom = 88;
-  }
-
-  const x = Math.round(minX - padX);
+  const rawWidth = Math.round(contentW + padX * 2);
+  const width = Math.max(760, rawWidth);
+  const x = Math.round(centerX - width / 2);
   const y = Math.round(minY - padTop);
-  const width = Math.round(contentW + padX * 2);
   const height = Math.round(contentH + padTop + padBottom);
 
   return { x, y, width, height, minX, maxX, minY, maxY };
@@ -72,14 +62,21 @@ interface TreeBackgroundSvgProps {
   nodes: PersonFlowNode[];
   template: BackgroundTemplate;
   theme: ThemeMode;
+  posterTitle?: string;
+  posterSubtitle?: string;
 }
 
 /**
- * Portals lightweight, pure-vector dynamic SVG templates directly inside React Flow's
+ * Portals fine-art vector poster backdrops & headers directly inside React Flow's
  * `.react-flow__viewport` layer underneath edges & nodes so they pan, zoom, adapt live
- * to card changes, and render cleanly inside PNG exports.
+ * to card changes, and render crisply in high-DPI PNG / PDF exports.
  */
-export function TreeBackgroundSvg({ nodes, template, theme }: TreeBackgroundSvgProps) {
+export function TreeBackgroundSvg({
+  nodes,
+  template,
+  posterTitle,
+  posterSubtitle,
+}: TreeBackgroundSvgProps) {
   const [viewportEl, setViewportEl] = useState<Element | null>(null);
 
   useEffect(() => {
@@ -100,24 +97,12 @@ export function TreeBackgroundSvg({ nodes, template, theme }: TreeBackgroundSvgP
     [nodes, template]
   );
 
-  if (!viewportEl || template === 'minimal' || !bounds) {
+  if (!viewportEl || template === 'technical' || !bounds) {
     return null;
   }
 
-  const palette =
-    theme === 'dark'
-      ? {
-          greenDark: '#4f8c6e',
-          greenMid: '#6ba888',
-          brownDark: '#b29175',
-          brownMid: '#8f7058',
-        }
-      : {
-          greenDark: '#1f3a2e',
-          greenMid: '#2d4c3b',
-          brownDark: '#4a3728',
-          brownMid: '#6b4f3a',
-        };
+  const resolvedTitle = (posterTitle ?? 'Drzewo Genealogiczne').trim();
+  const resolvedSubtitle = (posterSubtitle ?? '').trim();
 
   return createPortal(
     <div
@@ -130,411 +115,103 @@ export function TreeBackgroundSvg({ nodes, template, theme }: TreeBackgroundSvgP
         height: `${bounds.height}px`,
         pointerEvents: 'none',
         zIndex: 0,
-        transition: 'left 260ms ease-out, top 260ms ease-out, width 260ms ease-out, height 260ms ease-out',
+        transition:
+          'left 240ms ease-out, top 240ms ease-out, width 240ms ease-out, height 240ms ease-out',
       }}
     >
+      {template === 'vintage' && (
+        <>
+          <VintagePosterFrameSvg width={bounds.width} height={bounds.height} />
+          <VintagePosterHeader title={resolvedTitle} subtitle={resolvedSubtitle} />
+        </>
+      )}
+
       {template === 'botanical' && (
-        <BotanicalCornersSvg width={bounds.width} height={bounds.height} palette={palette} />
+        <>
+          <BotanicalPosterFrameSvg width={bounds.width} height={bounds.height} />
+          <BotanicalPosterHeader title={resolvedTitle} subtitle={resolvedSubtitle} />
+        </>
       )}
-      {template === 'forest' && (
-        <ForestTreeOfLifeSvg width={bounds.width} height={bounds.height} palette={palette} />
-      )}
-      {template === 'parchment' && (
-        <ParchmentFrameSvg width={bounds.width} height={bounds.height} palette={palette} />
+
+      {template === 'luxury' && (
+        <>
+          <LuxuryPosterFrameSvg width={bounds.width} height={bounds.height} />
+          <LuxuryPosterHeader title={resolvedTitle} subtitle={resolvedSubtitle} />
+        </>
       )}
     </div>,
     viewportEl
   );
 }
 
-interface Palette {
-  greenDark: string;
-  greenMid: string;
-  brownDark: string;
-  brownMid: string;
-}
+/* ============================================================================
+   TEMPLATE 2: VINTAGE / PERGAMIN (Warm Paper Grain + Double Ornamental Frame)
+   ============================================================================ */
 
-/**
- * Template 2: Botanical fine-line corner sprigs (dark bottle green leaves + thin brown stems)
- */
-function BotanicalCornersSvg({
-  width,
-  height,
-  palette,
-}: {
-  width: number;
-  height: number;
-  palette: Palette;
-}) {
-  // Reusable delicate botanical branch for top-left corner, mirrored into all 4 corners
-  const sprig = (
-    <g>
-      {/* Main curving brown stem */}
-      <path
-        d="M 16 18 C 68 24, 128 52, 186 112"
-        fill="none"
-        stroke={palette.brownDark}
-        strokeWidth={1.8}
-        strokeLinecap="round"
-        opacity={0.18}
-      />
-      {/* Secondary lower stem */}
-      <path
-        d="M 22 28 C 36 86, 62 142, 118 196"
-        fill="none"
-        stroke={palette.brownMid}
-        strokeWidth={1.5}
-        strokeLinecap="round"
-        opacity={0.16}
-      />
-      {/* Delicate twig offshoot */}
-      <path
-        d="M 78 44 C 118 28, 162 24, 212 32"
-        fill="none"
-        stroke={palette.brownMid}
-        strokeWidth={1.2}
-        strokeLinecap="round"
-        opacity={0.15}
-      />
-      <path
-        d="M 44 88 C 30 132, 26 176, 36 226"
-        fill="none"
-        stroke={palette.brownMid}
-        strokeWidth={1.2}
-        strokeLinecap="round"
-        opacity={0.15}
-      />
-
-      {/* Bottle-green fine-line leaves along upper branch */}
-      <g fill={palette.greenDark} fillOpacity={0.1} stroke={palette.greenDark} strokeWidth={1.3} strokeOpacity={0.17}>
-        <path d="M 68 38 C 78 16, 102 14, 114 28 C 98 38, 80 42, 68 38 Z" />
-        <path d="M 118 62 C 134 40, 158 40, 168 56 C 150 66, 132 68, 118 62 Z" />
-        <path d="M 152 88 C 170 72, 194 78, 200 96 C 180 100, 164 98, 152 88 Z" />
-        <path d="M 110 54 C 96 70, 96 92, 114 98 C 122 82, 122 66, 110 54 Z" />
-        <path d="M 158 28 C 174 12, 198 14, 208 26 C 192 34, 174 34, 158 28 Z" />
-      </g>
-
-      {/* Bottle-green leaves along vertical branch */}
-      <g fill={palette.greenMid} fillOpacity={0.1} stroke={palette.greenMid} strokeWidth={1.3} strokeOpacity={0.17}>
-        <path d="M 40 76 C 18 86, 14 110, 28 122 C 38 106, 44 90, 40 76 Z" />
-        <path d="M 64 124 C 44 140, 46 164, 62 174 C 70 156, 72 138, 64 124 Z" />
-        <path d="M 92 162 C 76 180, 82 204, 100 208 C 104 190, 102 174, 92 162 Z" />
-        <path d="M 56 112 C 74 100, 94 104, 100 120 C 84 126, 68 124, 56 112 Z" />
-        <path d="M 32 168 C 14 182, 16 206, 28 218 C 36 202, 38 184, 32 168 Z" />
-      </g>
-
-      {/* Tiny botanical berries */}
-      <g fill={palette.brownDark} fillOpacity={0.18}>
-        <circle cx="194" cy="118" r="2.6" />
-        <circle cx="124" cy="202" r="2.4" />
-        <circle cx="218" cy="34" r="2.2" />
-        <circle cx="38" cy="232" r="2.2" />
-      </g>
-    </g>
-  );
-
-  return (
-    <svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      className="h-full w-full overflow-visible"
-      aria-hidden="true"
-    >
-      {/* Top-Left */}
-      <g>{sprig}</g>
-      {/* Top-Right */}
-      <g transform={`translate(${width}, 0) scale(-1, 1)`}>{sprig}</g>
-      {/* Bottom-Left */}
-      <g transform={`translate(0, ${height}) scale(1, -1)`}>{sprig}</g>
-      {/* Bottom-Right */}
-      <g transform={`translate(${width}, ${height}) scale(-1, -1)`}>{sprig}</g>
-    </svg>
-  );
-}
-
-/**
- * Template 3: Forest / Tree of Life — dynamic silhouette scaling organically to the bounding box
- * of all existing & newly added family cards.
- */
-function ForestTreeOfLifeSvg({
-  width,
-  height,
-  palette,
-}: {
-  width: number;
-  height: number;
-  palette: Palette;
-}) {
-  const cx = width / 2;
-  const bottomY = height - 18;
-  const trunkTopY = height * 0.44;
-  const trunkBaseHalf = Math.min(44, Math.max(22, width * 0.032));
-  const trunkNeckHalf = Math.min(18, Math.max(9, width * 0.013));
-  const canopySpreadX = width * 0.43;
-  const canopyTopY = height * 0.06;
-  const canopyMidY = height * 0.36;
-
-  return (
-    <svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      className="h-full w-full overflow-visible"
-      aria-hidden="true"
-    >
-      {/* 1. Layered translucent bottle-green canopy embracing all generations */}
-      <g>
-        {/* Outer soft canopy halo */}
-        <ellipse
-          cx={cx}
-          cy={height * 0.34}
-          rx={canopySpreadX * 1.06}
-          ry={height * 0.32}
-          fill={palette.greenMid}
-          fillOpacity={0.07}
-        />
-        {/* Upper central crown */}
-        <ellipse
-          cx={cx}
-          cy={canopyTopY + height * 0.19}
-          rx={canopySpreadX * 0.72}
-          ry={height * 0.21}
-          fill={palette.greenDark}
-          fillOpacity={0.09}
-        />
-        {/* Left generational crown */}
-        <ellipse
-          cx={cx - canopySpreadX * 0.56}
-          cy={canopyMidY + height * 0.04}
-          rx={canopySpreadX * 0.54}
-          ry={height * 0.24}
-          fill={palette.greenDark}
-          fillOpacity={0.08}
-        />
-        {/* Right generational crown */}
-        <ellipse
-          cx={cx + canopySpreadX * 0.56}
-          cy={canopyMidY + height * 0.04}
-          rx={canopySpreadX * 0.54}
-          ry={height * 0.24}
-          fill={palette.greenDark}
-          fillOpacity={0.08}
-        />
-        {/* Subtle fine-line organic crown contour */}
-        <path
-          d={`
-            M ${cx - canopySpreadX * 0.96} ${height * 0.54}
-            C ${cx - canopySpreadX * 1.08} ${height * 0.28},
-              ${cx - canopySpreadX * 0.62} ${canopyTopY},
-              ${cx} ${canopyTopY}
-            C ${cx + canopySpreadX * 0.62} ${canopyTopY},
-              ${cx + canopySpreadX * 1.08} ${height * 0.28},
-              ${cx + canopySpreadX * 0.96} ${height * 0.54}
-          `}
-          fill="none"
-          stroke={palette.greenDark}
-          strokeWidth={1.4}
-          strokeDasharray="5 7"
-          strokeOpacity={0.14}
-        />
-      </g>
-
-      {/* 2. Ground line & subtle spreading roots behind the oldest (bottom) generation */}
-      <g
-        fill="none"
-        stroke={palette.brownDark}
-        strokeLinecap="round"
-        strokeOpacity={0.16}
-      >
-        <path
-          d={`M ${cx - width * 0.28} ${bottomY} Q ${cx} ${bottomY - 14} ${cx + width * 0.28} ${bottomY}`}
-          strokeWidth={1.6}
-        />
-        <path
-          d={`M ${cx - trunkBaseHalf * 1.1} ${bottomY - 10} C ${cx - width * 0.12} ${bottomY - 4}, ${cx - width * 0.2} ${bottomY + 2}, ${cx - width * 0.26} ${bottomY + 6}`}
-          strokeWidth={1.8}
-        />
-        <path
-          d={`M ${cx + trunkBaseHalf * 1.1} ${bottomY - 10} C ${cx + width * 0.12} ${bottomY - 4}, ${cx + width * 0.2} ${bottomY + 2}, ${cx + width * 0.26} ${bottomY + 6}`}
-          strokeWidth={1.8}
-        />
-      </g>
-
-      {/* 3. Graceful tapered warm-brown trunk & sweeping roots */}
-      <path
-        d={`
-          M ${cx - trunkBaseHalf * 2.1} ${bottomY}
-          C ${cx - trunkBaseHalf * 1.1} ${bottomY - 24},
-            ${cx - trunkBaseHalf * 0.9} ${height * 0.78},
-            ${cx - trunkNeckHalf} ${trunkTopY}
-          L ${cx + trunkNeckHalf} ${trunkTopY}
-          C ${cx + trunkBaseHalf * 0.9} ${height * 0.78},
-            ${cx + trunkBaseHalf * 1.1} ${bottomY - 24},
-            ${cx + trunkBaseHalf * 2.1} ${bottomY}
-          Z
-        `}
-        fill={palette.brownDark}
-        fillOpacity={0.11}
-      />
-
-      {/* 4. Minimalist vector branches arching dynamically to embrace the full tree width */}
-      <g
-        fill="none"
-        stroke={palette.brownDark}
-        strokeLinecap="round"
-        strokeOpacity={0.15}
-      >
-        {/* Central spine upward */}
-        <path
-          d={`M ${cx} ${bottomY - 16} C ${cx - 6} ${height * 0.64}, ${cx + 5} ${height * 0.38}, ${cx} ${height * 0.14}`}
-          strokeWidth={3.2}
-        />
-        {/* Primary Left Bough */}
-        <path
-          d={`M ${cx - 4} ${height * 0.56} C ${cx - width * 0.14} ${height * 0.48}, ${cx - width * 0.28} ${height * 0.38}, ${cx - width * 0.39} ${height * 0.26}`}
-          strokeWidth={2.6}
-        />
-        {/* Primary Right Bough */}
-        <path
-          d={`M ${cx + 4} ${height * 0.56} C ${cx + width * 0.14} ${height * 0.48}, ${cx + width * 0.28} ${height * 0.38}, ${cx + width * 0.39} ${height * 0.26}`}
-          strokeWidth={2.6}
-        />
-        {/* Lower Left Bough */}
-        <path
-          d={`M ${cx - 8} ${height * 0.68} C ${cx - width * 0.16} ${height * 0.64}, ${cx - width * 0.31} ${height * 0.57}, ${cx - width * 0.42} ${height * 0.48}`}
-          strokeWidth={2}
-        />
-        {/* Lower Right Bough */}
-        <path
-          d={`M ${cx + 8} ${height * 0.68} C ${cx + width * 0.16} ${height * 0.64}, ${cx + width * 0.31} ${height * 0.57}, ${cx + width * 0.42} ${height * 0.48}`}
-          strokeWidth={2}
-        />
-        {/* Upper Crown Forks */}
-        <path
-          d={`M ${cx} ${height * 0.34} C ${cx - width * 0.1} ${height * 0.24}, ${cx - width * 0.2} ${height * 0.18}, ${cx - width * 0.27} ${height * 0.13}`}
-          strokeWidth={1.8}
-        />
-        <path
-          d={`M ${cx} ${height * 0.34} C ${cx + width * 0.1} ${height * 0.24}, ${cx + width * 0.2} ${height * 0.18}, ${cx + width * 0.27} ${height * 0.13}`}
-          strokeWidth={1.8}
-        />
-      </g>
-
-      {/* 5. Delicate botanical leaf accents along branch tips */}
-      <g
-        fill={palette.greenDark}
-        fillOpacity={0.13}
-        stroke={palette.greenDark}
-        strokeWidth={1}
-        strokeOpacity={0.16}
-      >
-        {[
-          { x: cx - width * 0.39, y: height * 0.26, rot: -35 },
-          { x: cx + width * 0.39, y: height * 0.26, rot: 35 },
-          { x: cx - width * 0.42, y: height * 0.48, rot: -55 },
-          { x: cx + width * 0.42, y: height * 0.48, rot: 55 },
-          { x: cx - width * 0.27, y: height * 0.13, rot: -20 },
-          { x: cx + width * 0.27, y: height * 0.13, rot: 20 },
-          { x: cx, y: height * 0.12, rot: 0 },
-        ].map((leaf, i) => (
-          <g key={i} transform={`translate(${leaf.x}, ${leaf.y}) rotate(${leaf.rot})`}>
-            <path d="M 0 0 C -10 -14, -6 -30, 0 -36 C 6 -30, 10 -14, 0 0 Z" />
-            <path d="M 0 -6 C -16 -10, -24 -20, -26 -28 C -14 -24, -6 -16, 0 -6 Z" />
-            <path d="M 0 -6 C 16 -10, 24 -20, 26 -28 C 14 -24, 6 -16, 0 -6 Z" />
-          </g>
-        ))}
-      </g>
-    </svg>
-  );
-}
-
-/**
- * Template 4: Parchment / Classic Archival Frame — minimalist double-hairline SVG border
- * with geometric-botanical corner ornaments that dynamically expand around all cards.
- */
-function ParchmentFrameSvg({
-  width,
-  height,
-  palette,
-}: {
-  width: number;
-  height: number;
-  palette: Palette;
-}) {
-  const m = 14;
-  const inner = 24;
+function VintagePosterFrameSvg({ width, height }: { width: number; height: number }) {
+  const m = 22;
+  const inner = 32;
   const cx = width / 2;
 
-  const cornerOrnament = (
+  const cornerFlourish = (
     <g>
-      {/* Crisp architectural corner bracket */}
+      {/* Crisp double archival corner lines */}
       <path
-        d="M 14 54 L 14 14 L 54 14"
+        d="M 22 72 L 22 22 L 72 22"
         fill="none"
-        stroke={palette.brownDark}
+        stroke="#6B543A"
         strokeWidth={2}
-        strokeOpacity={0.22}
+        strokeOpacity={0.78}
       />
       <path
-        d="M 24 44 L 24 24 L 44 24"
+        d="M 32 62 L 32 32 L 62 32"
         fill="none"
-        stroke={palette.brownMid}
+        stroke="#8C6D46"
+        strokeWidth={1.1}
+        strokeOpacity={0.62}
+      />
+      {/* Corner rosette / inlaid diamond */}
+      <path
+        d="M 32 26 L 38 32 L 32 38 L 26 32 Z"
+        fill="#F4EFE6"
+        stroke="#6B543A"
         strokeWidth={1.2}
-        strokeOpacity={0.18}
+        strokeOpacity={0.8}
       />
-      {/* Small corner diamond */}
+      <circle cx="32" cy="32" r="2" fill="#8C6D46" fillOpacity={0.85} />
+      {/* Delicate curved corner scrolls */}
       <path
-        d="M 24 19 L 29 24 L 24 29 L 19 24 Z"
-        fill={palette.brownDark}
-        fillOpacity={0.16}
-      />
-      {/* Paired bottle-green botanical corner leaves */}
-      <path
-        d="M 32 32 C 42 26, 54 28, 60 36 C 48 40, 38 38, 32 32 Z"
-        fill={palette.greenDark}
-        fillOpacity={0.14}
-        stroke={palette.greenDark}
-        strokeWidth={1}
-        strokeOpacity={0.18}
+        d="M 42 42 C 52 38, 62 40, 70 46 C 60 48, 50 48, 42 42 Z"
+        fill="#8C6D46"
+        fillOpacity={0.18}
+        stroke="#6B543A"
+        strokeWidth={0.9}
+        strokeOpacity={0.55}
       />
       <path
-        d="M 32 32 C 26 42, 28 54, 36 60 C 40 48, 38 38, 32 32 Z"
-        fill={palette.greenMid}
-        fillOpacity={0.14}
-        stroke={palette.greenMid}
-        strokeWidth={1}
-        strokeOpacity={0.18}
+        d="M 42 42 C 38 52, 40 62, 46 70 C 48 60, 48 50, 42 42 Z"
+        fill="#8C6D46"
+        fillOpacity={0.18}
+        stroke="#6B543A"
+        strokeWidth={0.9}
+        strokeOpacity={0.55}
       />
     </g>
   );
 
-  const centerCrest = (
+  const edgeMedallion = (
     <g>
+      <path d="M -42 0 L -10 0 M 10 0 L 42 0" stroke="#6B543A" strokeWidth={1.2} strokeOpacity={0.65} />
       <path
-        d="M -28 0 L -8 0 M 8 0 L 28 0"
-        stroke={palette.brownDark}
-        strokeWidth={1.3}
-        strokeOpacity={0.18}
+        d="M 0 -6 L 7 0 L 0 6 L -7 0 Z"
+        fill="#F4EFE6"
+        stroke="#6B543A"
+        strokeWidth={1.2}
+        strokeOpacity={0.8}
       />
-      <path
-        d="M 0 -5 L 6 0 L 0 5 L -6 0 Z"
-        fill={palette.greenDark}
-        fillOpacity={0.16}
-        stroke={palette.brownDark}
-        strokeWidth={1}
-        strokeOpacity={0.2}
-      />
-      <path
-        d="M -10 0 C -15 -5, -22 -5, -26 0 C -22 5, -15 5, -10 0 Z"
-        fill={palette.greenMid}
-        fillOpacity={0.12}
-      />
-      <path
-        d="M 10 0 C 15 -5, 22 -5, 26 0 C 22 5, 15 5, 10 0 Z"
-        fill={palette.greenMid}
-        fillOpacity={0.12}
-      />
+      <circle cx="0" cy="0" r="2" fill="#8C6D46" />
+      <circle cx="-18" cy="0" r="1.5" fill="#6B543A" fillOpacity={0.6} />
+      <circle cx="18" cy="0" r="1.5" fill="#6B543A" fillOpacity={0.6} />
     </g>
   );
 
@@ -546,42 +223,415 @@ function ParchmentFrameSvg({
       className="h-full w-full overflow-visible"
       aria-hidden="true"
     >
-      {/* Outer hairline border */}
+      <defs>
+        {/* Subtle handmade paper grain */}
+        <filter id="vintage-paper-noise" x="0%" y="0%" width="100%" height="100%">
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.72"
+            numOctaves="3"
+            stitchTiles="stitch"
+            result="noise"
+          />
+          <feColorMatrix type="saturate" values="0" in="noise" result="grayNoise" />
+        </filter>
+        {/* Warm archival edge vignette */}
+        <radialGradient id="vintage-paper-vignette" cx="50%" cy="48%" r="64%">
+          <stop offset="68%" stopColor="#F4EFE6" stopOpacity="0" />
+          <stop offset="100%" stopColor="#D9CBB4" stopOpacity="0.34" />
+        </radialGradient>
+      </defs>
+
+      {/* Base paper tone + warm vignette + ultra-light grain */}
+      <rect x={0} y={0} width={width} height={height} fill="#F4EFE6" />
+      <rect x={0} y={0} width={width} height={height} fill="url(#vintage-paper-vignette)" />
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        filter="url(#vintage-paper-noise)"
+        opacity={0.045}
+      />
+
+      {/* Double ornamental border */}
       <rect
         x={m}
         y={m}
         width={Math.max(0, width - m * 2)}
         height={Math.max(0, height - m * 2)}
-        rx={6}
+        rx={2}
         fill="none"
-        stroke={palette.brownDark}
-        strokeWidth={1.4}
-        strokeOpacity={0.16}
+        stroke="#6B543A"
+        strokeWidth={1.6}
+        strokeOpacity={0.65}
       />
-
-      {/* Inner fine border */}
       <rect
         x={inner}
         y={inner}
         width={Math.max(0, width - inner * 2)}
         height={Math.max(0, height - inner * 2)}
-        rx={3}
+        rx={1}
         fill="none"
-        stroke={palette.brownMid}
-        strokeWidth={1}
-        strokeDasharray="1 0"
-        strokeOpacity={0.12}
+        stroke="#8C6D46"
+        strokeWidth={0.9}
+        strokeOpacity={0.5}
       />
 
       {/* Top & bottom center filigree */}
-      <g transform={`translate(${cx}, ${m})`}>{centerCrest}</g>
-      <g transform={`translate(${cx}, ${height - m})`}>{centerCrest}</g>
+      <g transform={`translate(${cx}, ${m})`}>{edgeMedallion}</g>
+      <g transform={`translate(${cx}, ${height - m})`}>{edgeMedallion}</g>
 
-      {/* 4 Symmetric Geometric-Botanical Corners */}
-      <g>{cornerOrnament}</g>
-      <g transform={`translate(${width}, 0) scale(-1, 1)`}>{cornerOrnament}</g>
-      <g transform={`translate(0, ${height}) scale(1, -1)`}>{cornerOrnament}</g>
-      <g transform={`translate(${width}, ${height}) scale(-1, -1)`}>{cornerOrnament}</g>
+      {/* 4 symmetric corners */}
+      <g>{cornerFlourish}</g>
+      <g transform={`translate(${width}, 0) scale(-1, 1)`}>{cornerFlourish}</g>
+      <g transform={`translate(0, ${height}) scale(1, -1)`}>{cornerFlourish}</g>
+      <g transform={`translate(${width}, ${height}) scale(-1, -1)`}>{cornerFlourish}</g>
     </svg>
+  );
+}
+
+function VintagePosterHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  if (!title && !subtitle) return null;
+  return (
+    <div className="absolute top-[52px] right-[88px] left-[88px] flex flex-col items-center text-center">
+      {title && (
+        <h2
+          style={{ fontFamily: 'var(--font-cormorant)' }}
+          className="text-[44px] leading-[1.08] font-semibold tracking-[0.06em] text-[#2E2218]"
+        >
+          {title}
+        </h2>
+      )}
+      <div className="my-2.5 flex items-center justify-center gap-3">
+        <span className="h-[1px] w-20 bg-[#8C6D46]/55" />
+        <svg viewBox="0 0 18 12" className="h-3 w-4.5 text-[#8C6D46]" aria-hidden="true">
+          <path d="M 9 1 L 15 6 L 9 11 L 3 6 Z" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="9" cy="6" r="1.5" fill="currentColor" />
+        </svg>
+        <span className="h-[1px] w-20 bg-[#8C6D46]/55" />
+      </div>
+      {subtitle && (
+        <p
+          style={{ fontFamily: 'var(--font-cormorant)' }}
+          className="text-[22px] leading-snug font-medium italic tracking-[0.1em] text-[#6B543A]"
+        >
+          {subtitle}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+   TEMPLATE 3: BOTANICAL / AKWARELA (Off-White + Watercolor Sage & Bottle-Green Corner Sprigs)
+   ============================================================================ */
+
+function BotanicalPosterFrameSvg({ width, height }: { width: number; height: number }) {
+  const m = 28;
+  const cx = width / 2;
+
+  const botanicalCorner = (
+    <g>
+      {/* Soft watercolor sage washes behind leaves */}
+      <ellipse cx="64" cy="58" rx="52" ry="34" transform="rotate(-18 64 58)" fill="#5F7A61" fillOpacity={0.07} />
+      <ellipse cx="42" cy="96" rx="34" ry="48" transform="rotate(14 42 96)" fill="#2D4C3B" fillOpacity={0.055} />
+
+      {/* Main curving eucalyptus / olive stems */}
+      <path
+        d="M 24 24 C 74 30, 128 52, 182 96"
+        fill="none"
+        stroke="#2D4C3B"
+        strokeWidth={1.35}
+        strokeLinecap="round"
+        strokeOpacity={0.55}
+      />
+      <path
+        d="M 26 26 C 36 78, 56 132, 98 184"
+        fill="none"
+        stroke="#4A6B53"
+        strokeWidth={1.2}
+        strokeLinecap="round"
+        strokeOpacity={0.5}
+      />
+      <path
+        d="M 76 40 C 118 28, 162 24, 214 30"
+        fill="none"
+        stroke="#5F7A61"
+        strokeWidth={1}
+        strokeLinecap="round"
+        strokeOpacity={0.45}
+      />
+      <path
+        d="M 42 84 C 28 128, 24 170, 32 218"
+        fill="none"
+        stroke="#5F7A61"
+        strokeWidth={1}
+        strokeLinecap="round"
+        strokeOpacity={0.45}
+      />
+
+      {/* Watercolor-tinted dark-green & sage leaves along upper bough */}
+      <g fill="#2D4C3B" fillOpacity={0.14} stroke="#2D4C3B" strokeWidth={1.05} strokeOpacity={0.46}>
+        <path d="M 68 38 C 78 18, 102 15, 114 28 C 98 38, 82 42, 68 38 Z" />
+        <path d="M 116 56 C 130 36, 154 36, 164 50 C 146 60, 130 62, 116 56 Z" />
+        <path d="M 152 78 C 168 64, 190 68, 196 84 C 178 88, 164 86, 152 78 Z" />
+        <path d="M 106 50 C 94 64, 96 84, 112 90 C 120 74, 118 60, 106 50 Z" />
+      </g>
+      <g fill="#5F7A61" fillOpacity={0.16} stroke="#4A6B53" strokeWidth={0.95} strokeOpacity={0.42}>
+        <path d="M 154 28 C 170 12, 194 14, 206 26 C 190 34, 170 34, 154 28 Z" />
+        <path d="M 40 72 C 20 82, 16 104, 30 116 C 40 100, 44 86, 40 72 Z" />
+        <path d="M 60 116 C 42 132, 44 154, 58 164 C 66 146, 68 130, 60 116 Z" />
+        <path d="M 82 152 C 68 170, 74 190, 90 194 C 94 178, 92 162, 82 152 Z" />
+        <path d="M 52 106 C 68 94, 88 98, 94 112 C 78 118, 64 116, 52 106 Z" />
+        <path d="M 32 162 C 16 176, 18 198, 30 210 C 38 194, 38 178, 32 162 Z" />
+      </g>
+
+      {/* Delicate leaf veins & tiny sage buds */}
+      <g fill="#2D4C3B" fillOpacity={0.42}>
+        <circle cx="188" cy="100" r="2.2" />
+        <circle cx="102" cy="189" r="2.2" />
+        <circle cx="220" cy="32" r="1.8" />
+        <circle cx="34" cy="224" r="1.8" />
+      </g>
+    </g>
+  );
+
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-full w-full overflow-visible"
+      aria-hidden="true"
+    >
+      {/* Off-white museum cotton background */}
+      <rect x={0} y={0} width={width} height={height} fill="#FAF9F6" />
+
+      {/* Minimal delicate sage frame */}
+      <rect
+        x={m}
+        y={m}
+        width={Math.max(0, width - m * 2)}
+        height={Math.max(0, height - m * 2)}
+        rx={4}
+        fill="none"
+        stroke="#4A6B53"
+        strokeWidth={1.1}
+        strokeOpacity={0.34}
+      />
+
+      {/* Subtle bottom center botanical sprig accent */}
+      <g transform={`translate(${cx}, ${height - m})`} opacity={0.55}>
+        <path d="M -32 0 L -8 0 M 8 0 L 32 0" stroke="#4A6B53" strokeWidth={1} />
+        <path
+          d="M 0 0 C -5 -5, -12 -5, -15 0 C -12 5, -5 5, 0 0 Z"
+          fill="#5F7A61"
+          fillOpacity={0.28}
+          stroke="#2D4C3B"
+          strokeWidth={0.9}
+        />
+        <path
+          d="M 0 0 C 5 -5, 12 -5, 15 0 C 12 5, 5 5, 0 0 Z"
+          fill="#5F7A61"
+          fillOpacity={0.28}
+          stroke="#2D4C3B"
+          strokeWidth={0.9}
+        />
+      </g>
+
+      {/* 4 botanical corner sprays */}
+      <g>{botanicalCorner}</g>
+      <g transform={`translate(${width}, 0) scale(-1, 1)`}>{botanicalCorner}</g>
+      <g transform={`translate(0, ${height}) scale(1, -1)`}>{botanicalCorner}</g>
+      <g transform={`translate(${width}, ${height}) scale(-1, -1)`}>{botanicalCorner}</g>
+    </svg>
+  );
+}
+
+function BotanicalPosterHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  if (!title && !subtitle) return null;
+  return (
+    <div className="absolute top-[56px] right-[120px] left-[120px] flex flex-col items-center text-center">
+      {title && (
+        <h2
+          style={{ fontFamily: 'var(--font-lora)' }}
+          className="text-[36px] leading-[1.14] font-semibold tracking-[0.04em] text-[#1F3A2E]"
+        >
+          {title}
+        </h2>
+      )}
+      <div className="my-2.5 flex items-center justify-center gap-2.5 text-[#4A6B53]">
+        <span className="h-[1px] w-16 bg-[#5F7A61]/45" />
+        <svg viewBox="0 0 28 12" className="h-3 w-7" aria-hidden="true">
+          <path
+            d="M 14 6 C 10 2, 5 2, 2 6 C 5 10, 10 10, 14 6 Z"
+            fill="#5F7A61"
+            fillOpacity="0.28"
+            stroke="currentColor"
+            strokeWidth="1"
+          />
+          <path
+            d="M 14 6 C 18 2, 23 2, 26 6 C 23 10, 18 10, 14 6 Z"
+            fill="#5F7A61"
+            fillOpacity="0.28"
+            stroke="currentColor"
+            strokeWidth="1"
+          />
+        </svg>
+        <span className="h-[1px] w-16 bg-[#5F7A61]/45" />
+      </div>
+      {subtitle && (
+        <p
+          style={{ fontFamily: 'var(--font-lora)' }}
+          className="text-[13px] font-medium uppercase tracking-[0.26em] text-[#5F7A61]"
+        >
+          {subtitle}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ============================================================================
+   TEMPLATE 4: LUXURY — SZMARAGD / GRANAT I ZŁOTO (Deep Matte Emerald + Double Gold Frame)
+   ============================================================================ */
+
+function LuxuryPosterFrameSvg({ width, height }: { width: number; height: number }) {
+  const m = 22;
+  const inner = 31;
+  const cx = width / 2;
+
+  const goldCorner = (
+    <g>
+      {/* Crisp Art Deco double gold bracket */}
+      <path
+        d="M 22 68 L 22 22 L 68 22"
+        fill="none"
+        stroke="#D4AF37"
+        strokeWidth={2}
+        strokeOpacity={0.92}
+      />
+      <path
+        d="M 31 58 L 31 31 L 58 31"
+        fill="none"
+        stroke="#D4AF37"
+        strokeWidth={1}
+        strokeOpacity={0.62}
+      />
+      {/* Corner geometric gold square & diamond */}
+      <rect
+        x={22}
+        y={22}
+        width={9}
+        height={9}
+        fill="#10201C"
+        stroke="#D4AF37"
+        strokeWidth={1.1}
+        strokeOpacity={0.85}
+      />
+      <path
+        d="M 39 34 L 44 39 L 39 44 L 34 39 Z"
+        fill="#D4AF37"
+        fillOpacity={0.68}
+      />
+    </g>
+  );
+
+  const goldCrest = (
+    <g>
+      <path d="M -46 0 L -12 0 M 12 0 L 46 0" stroke="#D4AF37" strokeWidth={1.1} strokeOpacity={0.75} />
+      <path
+        d="M 0 -6 L 8 0 L 0 6 L -8 0 Z"
+        fill="#10201C"
+        stroke="#D4AF37"
+        strokeWidth={1.25}
+      />
+      <path d="M 0 -2.5 L 3 0 L 0 2.5 L -3 0 Z" fill="#D4AF37" />
+    </g>
+  );
+
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-full w-full overflow-visible"
+      aria-hidden="true"
+    >
+      <defs>
+        <radialGradient id="luxury-emerald-glow" cx="50%" cy="46%" r="65%">
+          <stop offset="0%" stopColor="#162D27" />
+          <stop offset="68%" stopColor="#10201C" />
+          <stop offset="100%" stopColor="#0B1714" />
+        </radialGradient>
+      </defs>
+
+      {/* Deep matte bottle-green / dark navy gala background */}
+      <rect x={0} y={0} width={width} height={height} fill="url(#luxury-emerald-glow)" />
+
+      {/* Minimalist double gold frame */}
+      <rect
+        x={m}
+        y={m}
+        width={Math.max(0, width - m * 2)}
+        height={Math.max(0, height - m * 2)}
+        fill="none"
+        stroke="#D4AF37"
+        strokeWidth={1.5}
+        strokeOpacity={0.78}
+      />
+      <rect
+        x={inner}
+        y={inner}
+        width={Math.max(0, width - inner * 2)}
+        height={Math.max(0, height - inner * 2)}
+        fill="none"
+        stroke="#D4AF37"
+        strokeWidth={0.85}
+        strokeOpacity={0.42}
+      />
+
+      {/* Top & bottom gold crests */}
+      <g transform={`translate(${cx}, ${m})`}>{goldCrest}</g>
+      <g transform={`translate(${cx}, ${height - m})`}>{goldCrest}</g>
+
+      {/* 4 symmetric Art Deco gold corners */}
+      <g>{goldCorner}</g>
+      <g transform={`translate(${width}, 0) scale(-1, 1)`}>{goldCorner}</g>
+      <g transform={`translate(0, ${height}) scale(1, -1)`}>{goldCorner}</g>
+      <g transform={`translate(${width}, ${height}) scale(-1, -1)`}>{goldCorner}</g>
+    </svg>
+  );
+}
+
+function LuxuryPosterHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  if (!title && !subtitle) return null;
+  return (
+    <div className="absolute top-[56px] right-[88px] left-[88px] flex flex-col items-center text-center">
+      {title && (
+        <h2
+          style={{ fontFamily: 'var(--font-cinzel)' }}
+          className="text-[34px] leading-[1.15] font-semibold uppercase tracking-[0.18em] text-[#F3EFE6]"
+        >
+          {title}
+        </h2>
+      )}
+      <div className="my-3 flex items-center justify-center gap-3">
+        <span className="h-[1px] w-24 bg-[#D4AF37]/65" />
+        <svg viewBox="0 0 14 14" className="h-3 w-3 text-[#D4AF37]" aria-hidden="true">
+          <path d="M 7 1 L 13 7 L 7 13 L 1 7 Z" fill="currentColor" />
+        </svg>
+        <span className="h-[1px] w-24 bg-[#D4AF37]/65" />
+      </div>
+      {subtitle && (
+        <p
+          style={{ fontFamily: 'var(--font-cormorant)' }}
+          className="text-[21px] leading-snug font-medium italic tracking-[0.14em] text-[#C5A059]"
+        >
+          {subtitle}
+        </p>
+      )}
+    </div>
   );
 }

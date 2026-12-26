@@ -36,6 +36,7 @@ import {
   slugifyFilename,
 } from '../utils/photos';
 import { createSampleFamilyData, DEFAULT_SETTINGS } from '../utils/sampleData';
+import { normalizeBackgroundTemplate } from '../utils/styles';
 import { validateRelationship } from '../utils/validation';
 
 function generateId(prefix: string): string {
@@ -51,8 +52,8 @@ const DEFAULT_TREE_NAME = 'Moja rodzina';
 function readStoredBgTemplate(): TreeSettings['backgroundTemplate'] | null {
   try {
     const val = window.localStorage.getItem(BG_TEMPLATE_STORAGE_KEY);
-    if (val === 'minimal' || val === 'botanical' || val === 'forest' || val === 'parchment') {
-      return val;
+    if (val) {
+      return normalizeBackgroundTemplate(val);
     }
   } catch {
     // Ignore storage access errors
@@ -101,8 +102,9 @@ function normalizeTreeState(raw: Partial<FamilyTreeState> | null | undefined): F
   const settings: TreeSettings = {
     ...DEFAULT_SETTINGS,
     ...(raw?.settings ?? {}),
-    backgroundTemplate:
-      raw?.settings?.backgroundTemplate ?? storedBg ?? DEFAULT_SETTINGS.backgroundTemplate,
+    backgroundTemplate: normalizeBackgroundTemplate(
+      raw?.settings?.backgroundTemplate ?? storedBg ?? DEFAULT_SETTINGS.backgroundTemplate
+    ),
   };
 
   return { people, relationships, settings };
@@ -860,6 +862,9 @@ export function useFamilyStore() {
         const mergedSettings: TreeSettings = {
           ...DEFAULT_SETTINGS,
           ...(parsed.settings ?? {}),
+          backgroundTemplate: normalizeBackgroundTemplate(
+            parsed.settings?.backgroundTemplate ?? DEFAULT_SETTINGS.backgroundTemplate
+          ),
         };
 
         // Derive clean name from filename without .json extension (or embedded name)

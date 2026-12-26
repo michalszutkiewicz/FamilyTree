@@ -120,7 +120,7 @@ export function formatRootLabel(rootPersonIds: string[], people: Person[]): stri
 }
 
 /**
- * Builds the list of selectable starting pairs & single people for the Toolbar "Widok gałęzi" dropdown.
+ * Builds the list of selectable starting pairs & single people for the Toolbar "Filtr widoku" dropdown.
  */
 export function buildBranchOptions(
   people: Person[],
