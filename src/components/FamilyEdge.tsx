@@ -18,6 +18,10 @@ export interface PartnerEdgeData extends Record<string, unknown> {
   coupleLabel?: string;
   strokeColor: string;
   strokeWidth?: number;
+  /** Optional multi-point orthogonal bypass route for 3+ non-adjacent partners */
+  routePoints?: { x: number; y: number }[];
+  /** Dedicated union junction point where this couple's child trunk rises */
+  anchorPoint?: { x: number; y: number };
   onDelete: (relationshipIds: string[]) => void;
   onUpdateMarriageDate: (marriageDate?: string) => void;
 }
@@ -29,6 +33,8 @@ export interface FamilyDropEdgeData extends Record<string, unknown> {
   isStandardBottomUp: boolean;
   trunkX: number;
   trunkStartY: number;
+  trunkPoints?: { x: number; y: number }[];
+  stemPoints?: { x: number; y: number }[];
   busY: number;
   busStartX: number;
   busEndX: number;
@@ -102,14 +108,39 @@ function FamilyEdgeComponent({
     color: 'var(--poster-pill-text)',
   };
 
-  // 1. Classic Straight Horizontal Partner Line + Discreet Marriage Year + Quick Inline Editor
+  // 1. Classic Straight Horizontal Partner Line (or 90° Orthogonal Bypass for 3+ non-adjacent partners)
   if (data.kind === 'partner') {
-    const [edgePath, midX, midY] = getStraightPath({
-      sourceX,
-      sourceY,
-      targetX,
-      targetY,
-    });
+    let edgePath: string;
+    let midX: number;
+    let midY: number;
+    let badgeX: number;
+    let badgeY: number;
+
+    if (data.routePoints && data.routePoints.length >= 2) {
+      edgePath = data.routePoints
+        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
+        .join(' ');
+      const anchor = data.anchorPoint ?? data.routePoints[data.routePoints.length - 2];
+      midX = anchor.x;
+      midY = anchor.y;
+      // Place marriage badge cleanly on the horizontal bypass segment below cards
+      const hStart = data.routePoints[1];
+      const hEnd = data.routePoints[2] ?? hStart;
+      badgeX = Math.round((hStart.x + hEnd.x) / 2);
+      badgeY = Math.round(hStart.y);
+    } else {
+      const [straightPath, sMidX, sMidY] = getStraightPath({
+        sourceX,
+        sourceY,
+        targetX,
+        targetY,
+      });
+      edgePath = straightPath;
+      midX = sMidX;
+      midY = sMidY;
+      badgeX = midX;
+      badgeY = midY + 18;
+    }
 
     const marriageYear = extractYear(data.marriageDate);
     const fullMarriageDisplay = formatDateDisplay(data.marriageDate);
@@ -131,6 +162,7 @@ function FamilyEdgeComponent({
             stroke={activeColor}
             strokeWidth={selected ? selectedStrokeWidth : baseStrokeWidth}
             strokeLinecap="square"
+            strokeLinejoin="miter"
           />
           {data.hasChildren && (
             <circle cx={midX} cy={midY} r={junctionRadius} fill={activeColor} />
@@ -138,13 +170,12 @@ function FamilyEdgeComponent({
         </g>
 
         <EdgeLabelRenderer>
-          {/* Discreet marriage year pill placed cleanly beneath the horizontal partner line
-              so it never interferes with the upward inverted-T trunk */}
+          {/* Discreet marriage year pill placed cleanly beneath the partner line / on bypass lane */}
           {marriageYear && !isEditingMarriage && (
             <div
               style={{
                 position: 'absolute',
-                transform: `translate(-50%, -50%) translate(${midX}px, ${midY + 18}px)`,
+                transform: `translate(-50%, -50%) translate(${badgeX}px, ${badgeY}px)`,
                 pointerEvents: 'all',
                 zIndex: selected ? 900 : 18,
               }}
@@ -399,14 +430,34 @@ function FamilyEdgeComponent({
     );
   }
 
-  const trunkPath = `M ${trunkX} ${trunkStartY} L ${trunkX} ${busY}`;
+  const trunkPath =
+    data.trunkPoints && data.trunkPoints.length >= 2
+      ? data.trunkPoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ')
+      : `M ${trunkX} ${trunkStartY} L ${trunkX} ${busY}`;
+  const trunkTopX =
+    data.trunkPoints && data.trunkPoints.length >= 2
+      ? data.trunkPoints[data.trunkPoints.length - 1].x
+      : trunkX;
   const trunkHaloPath =
-    trunkStartY - busY > 12 ? `M ${trunkX} ${trunkStartY - 4} L ${trunkX} ${busY + 4}` : null;
+    !data.trunkPoints && trunkStartY - busY > 12
+      ? `M ${trunkX} ${trunkStartY - 4} L ${trunkX} ${busY + 4}`
+      : null;
   const busPath = `M ${busStartX} ${busY} L ${busEndX} ${busY}`;
-  const childRisePath = `M ${childX} ${busY} L ${childX} ${childY}`;
+  const childRisePath =
+    data.stemPoints && data.stemPoints.length >= 2
+      ? data.stemPoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ')
+      : `M ${childX} ${busY} L ${childX} ${childY}`;
+  const stemBusX =
+    data.stemPoints && data.stemPoints.length >= 2 ? data.stemPoints[0].x : childX;
   const childHaloPath =
-    busY - childY > 12 ? `M ${childX} ${busY - 4} L ${childX} ${childY + 4}` : null;
-  const selectedHighlightPath = `M ${trunkX} ${busY} L ${childX} ${busY} L ${childX} ${childY}`;
+    !data.stemPoints && busY - childY > 12
+      ? `M ${childX} ${busY - 4} L ${childX} ${childY + 4}`
+      : null;
+  const selectedHighlightPath =
+    data.stemPoints && data.stemPoints.length >= 2
+      ? `M ${trunkTopX} ${busY} L ${stemBusX} ${busY} ` +
+        data.stemPoints.slice(1).map((pt) => `L ${pt.x} ${pt.y}`).join(' ')
+      : `M ${trunkTopX} ${busY} L ${childX} ${busY} L ${childX} ${childY}`;
 
   const adoptiveBadgeY = Math.min(busY - 18, childY + 24);
   const trashY = isAdoptive
@@ -465,7 +516,7 @@ function FamilyEdgeComponent({
               style={{ pointerEvents: 'none' }}
             />
             <circle
-              cx={trunkX}
+              cx={trunkTopX}
               cy={busY}
               r={junctionRadius}
               fill={baseColor}
@@ -524,7 +575,7 @@ function FamilyEdgeComponent({
         {/* 7. Crisp connection dot where child's vertical stem joins its own horizontal bus bar */}
         {busEndX > busStartX && (
           <circle
-            cx={childX}
+            cx={stemBusX}
             cy={busY}
             r={childDotRadius}
             fill={selected ? '#10b981' : baseColor}

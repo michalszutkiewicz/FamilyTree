@@ -28,20 +28,26 @@ export {
   NODE_HEIGHT,
   NODE_WIDTH,
   PARTNER_GAP,
+  PARTNER_HANDLE_TOP,
   RANK_GAP,
   type AutoLayoutOptions,
   type GenealogyGraph,
   type LayeredFamilyGraph,
   type LayoutUnit,
+  type UnionSpec,
 } from './types';
 
 /**
  * Full 5-stage genealogical Auto-Layout Pipeline (Bottom-to-Top `BT`):
- * 1. Genealogy Graph Analysis -> parents, partners, children (bio/adoptive), siblings, Virtual Pair Units
+ * 1. Genealogy Graph Analysis -> parents, partners, multi-partner ordering ([A]—[P]—[B]),
+ *    distinct Union Anchors (UnionSpec), children (bio/adoptive), siblings
  * 2. Sugiyama Layer Assignment -> exact generation/color-tag layers (same color = same Y)
- * 3. Barycenter / Median Crossing Reduction -> 8 bidirectional sweeps + sibling contiguity + outer spouses
- * 4. Buchheim / Reingold-Tilford Subtree Layout -> contour-based subtree packing & parent-child centering
- * 5. Collision Detection + Exact Layer Y -> zero overlaps, preserved symmetry (paired with 90° Orthogonal Edge Routing)
+ * 3. Union-Aware Barycenter / Median Crossing Reduction -> multi-start bidirectional sweeps +
+ *    union-port crossing elimination + sibling contiguity + outer-spouse orientation
+ * 4. Buchheim / Reingold-Tilford Subtree Layout -> contour-based subtree packing &
+ *    union-anchor-aligned PAVA compaction
+ * 5. Collision Detection + Exact Layer Y -> zero overlaps, preserved symmetry
+ *    (paired with 90° Orthogonal Edge Routing, VLSI bus channels & 3+ partner bypass lanes)
  */
 export function runAutoLayoutPipeline(
   people: Person[],
@@ -51,7 +57,7 @@ export function runAutoLayoutPipeline(
   if (people.length === 0) return [];
 
   const groupByColor = options.groupByColor ?? true;
-  const crossingSweeps = options.crossingSweeps ?? 8;
+  const crossingSweeps = options.crossingSweeps ?? 10;
   const measuredDimensions = options.measuredDimensions;
 
   // Step 1: Genealogy analysis
@@ -60,16 +66,17 @@ export function runAutoLayoutPipeline(
   // Step 2: Sugiyama layer assignment (BT + hard color-tag equivalence)
   const personRank = assignSugiyamaLayers(genealogyGraph, groupByColor);
 
-  // Build indivisible Virtual Pair Units & multi-layer Sugiyama dummy nodes
+  // Build indivisible Family Units (with [A]—[P]—[B] chronological multi-partner ordering)
+  // and distinct Union Anchors + multi-layer Sugiyama dummy nodes
   const layeredGraph = buildLayeredFamilyUnits(genealogyGraph, personRank, measuredDimensions);
 
-  // Step 3: Barycenter / Median crossing reduction + sibling & spouse rules
-  const orderedLayers = reduceCrossings(layeredGraph, crossingSweeps);
+  // Step 3: Union-aware Barycenter / Median crossing reduction + sibling & spouse rules
+  const orderedLayers = reduceCrossings(layeredGraph, crossingSweeps, measuredDimensions);
 
-  // Step 4: Buchheim / Reingold-Tilford contour-based subtree layout
+  // Step 4: Buchheim / Reingold-Tilford contour-based subtree layout + union-aligned PAVA
   runBuchheimSubtreeLayout(orderedLayers, layeredGraph, measuredDimensions);
 
-  // Step 5: Final per-layer collision detection, symmetry preservation & exact shared Y
+  // Step 5: Final per-layer collision detection, union-anchor symmetry & exact shared Y
   return resolveCollisionsAndFinalizePositions(
     people,
     orderedLayers,

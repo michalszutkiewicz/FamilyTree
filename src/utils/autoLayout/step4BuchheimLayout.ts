@@ -7,6 +7,7 @@ import {
   PARTNER_GAP,
   type LayeredFamilyGraph,
   type LayoutUnit,
+  type UnionSpec,
 } from './types';
 
 interface SubtreeContours {
@@ -17,13 +18,23 @@ interface SubtreeContours {
 
 export function getRequiredHorizontalGap(left: LayoutUnit, right: LayoutUnit): number {
   if (left.isDummy || right.isDummy) return DUMMY_GAP;
-  const shareParent = left.realParentUnitIds.some((pid) =>
+
+  // Full siblings sharing the exact same parent union sit closely (`NODE_GAP`)
+  const shareExactUnion =
+    left.parentUnionIds.length > 0 &&
+    left.parentUnionIds.some((uid) => right.parentUnionIds.includes(uid));
+  if (shareExactUnion) return NODE_GAP;
+
+  // Half-siblings from different marriages of the same parent get a clearer visual gap
+  const shareParentUnit = left.realParentUnitIds.some((pid) =>
     right.realParentUnitIds.includes(pid)
   );
+  if (shareParentUnit) return Math.round((NODE_GAP + FAMILY_GAP) / 2);
+
   const shareChild = left.realChildUnitIds.some((cid) =>
     right.realChildUnitIds.includes(cid)
   );
-  return shareParent || shareChild ? NODE_GAP : FAMILY_GAP;
+  return shareChild ? NODE_GAP : FAMILY_GAP;
 }
 
 export function getMemberCenterX(
@@ -44,21 +55,80 @@ export function getMemberCenterX(
 }
 
 /**
+ * Computes the ideal left coordinate `unit.x` for a parent unit so each of its Union Anchors
+ * aligns as closely as possible with the horizontal midpoint of that union's own children.
+ * For single-union parents this is identical to classic parent-under-children centering;
+ * for multi-partner units (`[A]—[P]—[B]`) it aligns `(A, P)` under `(A, P)`'s children
+ * AND `(P, B)` under `(P, B)`'s children simultaneously!
+ */
+export function computeIdealParentUnitLeftX(
+  unit: LayoutUnit,
+  layered: LayeredFamilyGraph,
+  measuredDimensions?: Record<string, { width: number; height: number }>
+): number | null {
+  const { unitById, unionsByUnitId, personParentUnits } = layered;
+
+  if (unit.isDummy) {
+    if (unit.upperNeighbors.length === 0) return null;
+    const xs = unit.upperNeighbors.map((id) => {
+      const u = unitById.get(id)!;
+      return u.x + u.width / 2;
+    });
+    return (Math.min(...xs) + Math.max(...xs)) / 2 - unit.width / 2;
+  }
+
+  const unions = unionsByUnitId.get(unit.id);
+  if (unions && unions.length > 0) {
+    const desiredLefts: number[] = [];
+    for (const union of unions) {
+      const childXs: number[] = [];
+      for (const childPersonId of union.childPersonIds) {
+        const cUnitId = layered.personToUnitId.get(childPersonId);
+        if (!cUnitId) continue;
+        const cUnit = unitById.get(cUnitId);
+        if (!cUnit) continue;
+        childXs.push(getMemberCenterX(cUnit, childPersonId, measuredDimensions));
+      }
+      if (childXs.length === 0) continue;
+      const unionChildrenMid = (Math.min(...childXs) + Math.max(...childXs)) / 2;
+      desiredLefts.push(unionChildrenMid - union.anchorOffsetX);
+    }
+    if (desiredLefts.length > 0) {
+      return desiredLefts.reduce((acc, v) => acc + v, 0) / desiredLefts.length;
+    }
+  }
+
+  // Fallback for any unit without registered UnionSpecs
+  const xs: number[] = [];
+  for (const cid of unit.realChildUnitIds) {
+    const childUnit = unitById.get(cid);
+    if (!childUnit) continue;
+    for (const m of childUnit.members) {
+      if (personParentUnits.get(m)?.has(unit.id)) {
+        xs.push(getMemberCenterX(childUnit, m, measuredDimensions));
+      }
+    }
+  }
+  if (xs.length === 0) return null;
+  return (Math.min(...xs) + Math.max(...xs)) / 2 - unit.width / 2;
+}
+
+/**
  * STEP 4: Reingold-Tilford / Buchheim Contour-Based Subtree Layout
- *         + Multi-Pass Bidirectional Neighbor-Pull Compaction
- * - First constructs compact multi-layer subtree contours (Buchheim) and merges independent
- *   trees with `FAMILY_GAP`.
- * - Then runs 10 bidirectional relaxation + block-compaction iterations where every unit
- *   (including childless leaves/uncles/aunts!) pulls toward its ACTUAL connected neighbors
- *   (parents below AND children above) — eliminating stale-X concrete walls and huge empty
- *   horizontal voids in wide multi-family 5-generation trees.
+ *         + Multi-Pass Union-Anchor-Aligned PAVA Bidirectional Compaction
+ * - Builds compact multi-layer subtree contours (Buchheim) with children ordered strictly
+ *   by their parent union's left-to-right anchor position.
+ * - Runs 12 bidirectional PAVA relaxation cycles where:
+ *   - Children of each union pull directly over their exact `UnionSpec` anchor (`pu.x + union.anchorOffsetX`),
+ *   - Sibling blocks of each union center symmetrically over their exact `UnionSpec` anchor,
+ *   - Multi-partner parents `[A]—[P]—[B]` align their respective union anchors under their respective children!
  */
 export function runBuchheimSubtreeLayout(
   orderedLayers: LayoutUnit[][],
   layered: LayeredFamilyGraph,
   measuredDimensions?: Record<string, { width: number; height: number }>
 ): void {
-  const { unitById, personParentUnits } = layered;
+  const { unitById, unionById, unionsByUnitId, personParentUnits } = layered;
   const maxRank = orderedLayers.length - 1;
 
   const layerOrderIdx = new Map<string, number>();
@@ -85,8 +155,21 @@ export function runBuchheimSubtreeLayout(
     }
   }
 
-  for (const children of primaryChildren.values()) {
-    children.sort((a, b) => (layerOrderIdx.get(a) ?? 0) - (layerOrderIdx.get(b) ?? 0));
+  for (const [parentId, children] of primaryChildren.entries()) {
+    const parentUnions = unionsByUnitId.get(parentId) ?? [];
+    const unionIdxByChild = new Map<string, number>();
+    parentUnions.forEach((u, idx) => {
+      for (const cid of u.childUnitIds) {
+        if (!unionIdxByChild.has(cid)) unionIdxByChild.set(cid, idx);
+      }
+    });
+
+    children.sort((a, b) => {
+      const ua = unionIdxByChild.get(a) ?? 999;
+      const ub = unionIdxByChild.get(b) ?? 999;
+      if (ua !== ub) return ua - ub;
+      return (layerOrderIdx.get(a) ?? 0) - (layerOrderIdx.get(b) ?? 0);
+    });
   }
 
   const shiftSubtree = (subtree: SubtreeContours, deltaX: number) => {
@@ -178,28 +261,32 @@ export function runBuchheimSubtreeLayout(
       placedChildIds.push(cid);
     });
 
-    const childCenterXs: number[] = [];
-    for (const cid of placedChildIds) {
-      const childUnit = unitById.get(cid)!;
-      if (childUnit.isDummy) {
-        childCenterXs.push(childUnit.x + childUnit.width / 2);
-      } else {
-        let matched = false;
-        for (const m of childUnit.members) {
-          if (personParentUnits.get(m)?.has(unit.id)) {
-            childCenterXs.push(getMemberCenterX(childUnit, m, measuredDimensions));
-            matched = true;
+    const idealLeft = computeIdealParentUnitLeftX(unit, layered, measuredDimensions);
+    if (idealLeft !== null) {
+      unit.x = idealLeft;
+    } else {
+      const childCenterXs: number[] = [];
+      for (const cid of placedChildIds) {
+        const childUnit = unitById.get(cid)!;
+        if (childUnit.isDummy) {
+          childCenterXs.push(childUnit.x + childUnit.width / 2);
+        } else {
+          let matched = false;
+          for (const m of childUnit.members) {
+            if (personParentUnits.get(m)?.has(unit.id)) {
+              childCenterXs.push(getMemberCenterX(childUnit, m, measuredDimensions));
+              matched = true;
+            }
           }
+          if (!matched) childCenterXs.push(childUnit.x + childUnit.width / 2);
         }
-        if (!matched) childCenterXs.push(childUnit.x + childUnit.width / 2);
       }
+      const midChildrenX =
+        childCenterXs.length > 0
+          ? (Math.min(...childCenterXs) + Math.max(...childCenterXs)) / 2
+          : 0;
+      unit.x = midChildrenX - unit.width / 2;
     }
-
-    const midChildrenX =
-      childCenterXs.length > 0
-        ? (Math.min(...childCenterXs) + Math.max(...childCenterXs)) / 2
-        : 0;
-    unit.x = midChildrenX - unit.width / 2;
 
     combined.unitIds.push(unitId);
     const prevL = combined.left.get(unit.rank);
@@ -237,34 +324,24 @@ export function runBuchheimSubtreeLayout(
     mergeContoursInto(forestContour, treeContour);
   });
 
-  // 2. Multi-pass Bidirectional Neighbor-Pull & Block Compaction
-  //    Eliminates long horizontal stretches & empty voids by letting connected clusters
-  //    (parents, children, AND childless aunts/uncles) slide smoothly toward their true neighbors.
-  const getChildrenSpanMidpoint = (unit: LayoutUnit): number | null => {
-    if (unit.isDummy) {
-      if (unit.upperNeighbors.length === 0) return null;
-      const xs = unit.upperNeighbors.map((id) => {
-        const u = unitById.get(id)!;
-        return u.x + u.width / 2;
-      });
-      return (Math.min(...xs) + Math.max(...xs)) / 2;
-    }
-
-    const xs: number[] = [];
-    for (const cid of unit.realChildUnitIds) {
-      const childUnit = unitById.get(cid);
-      if (!childUnit) continue;
-      for (const m of childUnit.members) {
-        if (personParentUnits.get(m)?.has(unit.id)) {
-          xs.push(getMemberCenterX(childUnit, m, measuredDimensions));
-        }
-      }
-    }
-    if (xs.length === 0) return null;
-    return (Math.min(...xs) + Math.max(...xs)) / 2;
+  // 2. Multi-pass Bidirectional Union-Anchor-Aligned PAVA Compaction
+  const getUnionAnchorX = (union: UnionSpec): number => {
+    const pu = unitById.get(union.unitId);
+    return pu ? pu.x + union.anchorOffsetX : 0;
   };
 
-  const getParentsCenterX = (unit: LayoutUnit): number | null => {
+  const getParentsAnchorCenterX = (unit: LayoutUnit): number | null => {
+    if (unit.parentUnionIds.length > 0) {
+      const xs: number[] = [];
+      for (const uid of unit.parentUnionIds) {
+        const union = unionById.get(uid);
+        if (union) xs.push(getUnionAnchorX(union));
+      }
+      if (xs.length > 0) {
+        return xs.reduce((acc, v) => acc + v, 0) / xs.length;
+      }
+    }
+
     if (unit.lowerNeighbors.length === 0) return null;
     const sum = unit.lowerNeighbors.reduce((acc, pid) => {
       const p = unitById.get(pid)!;
@@ -273,33 +350,22 @@ export function runBuchheimSubtreeLayout(
     return sum / unit.lowerNeighbors.length;
   };
 
-  /**
-   * Solves optimal 1D non-overlapping placement for a single layer (isotonic regression /
-   * pool-adjacent-violators style block merging!):
-   * Every unit wants to sit at `targetLeft[i]`; when two blocks collide, they merge into one
-   * rigid block centered at the weighted average of their targets — preventing a single childless
-   * leaf node from acting as a "concrete wall" that traps an entire parent family far away!
-   */
   const solveLayerOptimalX = (
     layer: LayoutUnit[],
     targets: Map<string, { center: number; weight: number }>
   ) => {
     if (layer.length === 0) return;
 
-    // Precompute required gaps between consecutive units
     const gaps: number[] = [];
     for (let i = 0; i < layer.length - 1; i++) {
       gaps.push(getRequiredHorizontalGap(layer[i], layer[i + 1]));
     }
 
-    // Offset of unit i from start of layer if tightly packed
     const packedOffset: number[] = [0];
     for (let i = 1; i < layer.length; i++) {
       packedOffset.push(packedOffset[i - 1] + layer[i - 1].width + gaps[i - 1]);
     }
 
-    // Pool-Adjacent-Violators (exact weighted least-squares optimum subject to x[i+1] - x[i] >= width[i] + gap[i]!)
-    // Transform variable: z[i] = x[i] - packedOffset[i]; constraint becomes simply z[0] <= z[1] <= ... <= z[n-1]!
     interface Block {
       start: number;
       end: number;
@@ -324,7 +390,6 @@ export function runBuchheimSubtreeLayout(
         z: desiredZ,
       });
 
-      // Merge any violating adjacent blocks (`prev.z > curr.z`)
       while (blocks.length >= 2) {
         const curr = blocks[blocks.length - 1];
         const prev = blocks[blocks.length - 2];
@@ -338,7 +403,6 @@ export function runBuchheimSubtreeLayout(
       }
     }
 
-    // Write exact optimal X coordinates back to units
     for (const block of blocks) {
       for (let i = block.start; i <= block.end; i++) {
         layer[i].x = block.z + packedOffset[i];
@@ -346,23 +410,22 @@ export function runBuchheimSubtreeLayout(
     }
   };
 
-  // Run 10 fast bidirectional PAVA relaxation cycles (eliminates all giant empty voids!)
-  for (let iter = 0; iter < 10; iter++) {
-    // Downward pass (children pull parents cleanly underneath them)
+  for (let iter = 0; iter < 12; iter++) {
+    // Downward pass: children pull parents' union anchors directly underneath them
     for (let r = maxRank - 1; r >= 0; r--) {
       const layer = orderedLayers[r];
       const targets = new Map<string, { center: number; weight: number }>();
 
       for (const u of layer) {
-        const childMid = getChildrenSpanMidpoint(u);
-        const parentMid = getParentsCenterX(u);
-        if (childMid !== null && parentMid !== null) {
-          // Strong pull toward children above, gentle tether to parents below
-          targets.set(u.id, { center: childMid * 0.72 + parentMid * 0.28, weight: 2.2 });
-        } else if (childMid !== null) {
-          targets.set(u.id, { center: childMid, weight: 2.0 });
+        const idealLeft = computeIdealParentUnitLeftX(u, layered, measuredDimensions);
+        const childCenter = idealLeft !== null ? idealLeft + u.width / 2 : null;
+        const parentMid = getParentsAnchorCenterX(u);
+
+        if (childCenter !== null && parentMid !== null) {
+          targets.set(u.id, { center: childCenter * 0.72 + parentMid * 0.28, weight: 2.2 });
+        } else if (childCenter !== null) {
+          targets.set(u.id, { center: childCenter, weight: 2.0 });
         } else if (parentMid !== null) {
-          // Childless aunt/uncle follows their parents below with lighter weight (never blocks a parent!)
           targets.set(u.id, { center: parentMid, weight: 0.75 });
         } else {
           targets.set(u.id, { center: u.x + u.width / 2, weight: 0.05 });
@@ -371,34 +434,49 @@ export function runBuchheimSubtreeLayout(
       solveLayerOptimalX(layer, targets);
     }
 
-    // Upward pass (parents pull children & sibling blocks cleanly above them)
+    // Upward pass: each union pulls its exact children symmetrically over its exact Union Anchor X!
     for (let r = 1; r <= maxRank; r++) {
       const layer = orderedLayers[r];
       const targets = new Map<string, { center: number; weight: number }>();
 
-      // Compute symmetric sibling-block targets for multi-child families
+      // Group single-union sibling blocks by exact parent UnionSpec ID!
       const siblingBlockCenter = new Map<string, number>();
-      const blocksByParent = new Map<string, LayoutUnit[]>();
+      const blocksByUnion = new Map<string, LayoutUnit[]>();
       for (const u of layer) {
-        if (!u.isDummy && u.realParentUnitIds.length === 1) {
-          const pid = u.realParentUnitIds[0];
-          const list = blocksByParent.get(pid) ?? [];
+        if (!u.isDummy && u.parentUnionIds.length === 1) {
+          const uid = u.parentUnionIds[0];
+          const list = blocksByUnion.get(uid) ?? [];
           list.push(u);
-          blocksByParent.set(pid, list);
+          blocksByUnion.set(uid, list);
         }
       }
 
-      for (const [pid, block] of blocksByParent.entries()) {
-        if (block.length <= 1) continue;
-        const pu = unitById.get(pid);
-        if (!pu) continue;
-        const pCenter = pu.x + pu.width / 2;
+      for (const [uid, block] of blocksByUnion.entries()) {
+        const union = unionById.get(uid);
+        if (!union) continue;
+        const anchorX = getUnionAnchorX(union);
+
+        if (block.length === 1) {
+          // Single child of this union: align the child person's card center directly above anchorX!
+          const only = block[0];
+          const childPersonId = union.childPersonIds[0];
+          if (childPersonId && only.members.includes(childPersonId)) {
+            const memberOffsetFromCenter =
+              getMemberCenterX(only, childPersonId, measuredDimensions) -
+              (only.x + only.width / 2);
+            siblingBlockCenter.set(only.id, anchorX - memberOffsetFromCenter);
+          } else {
+            siblingBlockCenter.set(only.id, anchorX);
+          }
+          continue;
+        }
+
         let totalW = 0;
         for (let i = 0; i < block.length; i++) {
           totalW += block[i].width;
           if (i > 0) totalW += getRequiredHorizontalGap(block[i - 1], block[i]);
         }
-        let lx = pCenter - totalW / 2;
+        let lx = anchorX - totalW / 2;
         for (let i = 0; i < block.length; i++) {
           if (i > 0) lx += getRequiredHorizontalGap(block[i - 1], block[i]);
           siblingBlockCenter.set(block[i].id, lx + block[i].width / 2);
@@ -407,14 +485,16 @@ export function runBuchheimSubtreeLayout(
       }
 
       for (const u of layer) {
-        const parentMid = siblingBlockCenter.get(u.id) ?? getParentsCenterX(u);
-        const childMid = getChildrenSpanMidpoint(u);
-        if (parentMid !== null && childMid !== null) {
-          targets.set(u.id, { center: parentMid * 0.55 + childMid * 0.45, weight: 2.0 });
+        const parentMid = siblingBlockCenter.get(u.id) ?? getParentsAnchorCenterX(u);
+        const idealLeft = computeIdealParentUnitLeftX(u, layered, measuredDimensions);
+        const childCenter = idealLeft !== null ? idealLeft + u.width / 2 : null;
+
+        if (parentMid !== null && childCenter !== null) {
+          targets.set(u.id, { center: parentMid * 0.56 + childCenter * 0.44, weight: 2.0 });
         } else if (parentMid !== null) {
-          targets.set(u.id, { center: parentMid, weight: 1.4 });
-        } else if (childMid !== null) {
-          targets.set(u.id, { center: childMid, weight: 1.6 });
+          targets.set(u.id, { center: parentMid, weight: 1.5 });
+        } else if (childCenter !== null) {
+          targets.set(u.id, { center: childCenter, weight: 1.6 });
         } else {
           targets.set(u.id, { center: u.x + u.width / 2, weight: 0.05 });
         }
@@ -424,15 +504,16 @@ export function runBuchheimSubtreeLayout(
     }
   }
 
-  // Final crisp downward alignment for top-level parents under their children
+  // Final crisp downward alignment
   for (let r = maxRank - 1; r >= 0; r--) {
     const layer = orderedLayers[r];
     const targets = new Map<string, { center: number; weight: number }>();
     for (const u of layer) {
-      const childMid = getChildrenSpanMidpoint(u);
-      const parentMid = getParentsCenterX(u);
-      if (childMid !== null) {
-        targets.set(u.id, { center: childMid, weight: 2.5 });
+      const idealLeft = computeIdealParentUnitLeftX(u, layered, measuredDimensions);
+      const childCenter = idealLeft !== null ? idealLeft + u.width / 2 : null;
+      const parentMid = getParentsAnchorCenterX(u);
+      if (childCenter !== null) {
+        targets.set(u.id, { center: childCenter, weight: 2.5 });
       } else if (parentMid !== null) {
         targets.set(u.id, { center: parentMid, weight: 0.6 });
       } else {

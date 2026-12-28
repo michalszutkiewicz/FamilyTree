@@ -1,4 +1,9 @@
-import type { LayeredFamilyGraph, LayoutUnit } from './types';
+import {
+  computeUnionAnchorOffsetX,
+  type LayeredFamilyGraph,
+  type LayoutUnit,
+  type UnionSpec,
+} from './types';
 
 function computeUndirectedComponents(unitById: Map<string, LayoutUnit>): Map<string, number> {
   const compMap = new Map<string, number>();
@@ -24,24 +29,100 @@ function computeUndirectedComponents(unitById: Map<string, LayoutUnit>): Map<str
 }
 
 /**
- * Counts exact pairwise edge crossings between two adjacent layers.
+ * Computes exact fractional horizontal port positions for every union on a layer.
+ * For a multi-partner unit `[A] — [P] — [B]` at layer index `idx`, union `(A, P)` gets
+ * port `idx - 0.18` and union `(P, B)` gets port `idx + 0.18`, so crossing counting
+ * and barycenter scoring strictly separate children of different marriages!
+ */
+function buildUnionPortPositions(
+  layer: LayoutUnit[],
+  unionsByUnitId: Map<string, UnionSpec[]>
+): { unitPos: Map<string, number>; unionPortPos: Map<string, number> } {
+  const unitPos = new Map<string, number>();
+  const unionPortPos = new Map<string, number>();
+
+  layer.forEach((unit, idx) => {
+    unitPos.set(unit.id, idx);
+    const unions = unionsByUnitId.get(unit.id);
+    if (!unions || unions.length === 0) return;
+
+    if (unions.length === 1) {
+      unionPortPos.set(unions[0].id, idx);
+    } else {
+      const spread = 0.64;
+      unions.forEach((u, k) => {
+        const frac = (k / (unions.length - 1) - 0.5) * spread;
+        unionPortPos.set(u.id, idx + frac);
+      });
+    }
+  });
+
+  return { unitPos, unionPortPos };
+}
+
+/**
+ * Counts exact pairwise edge crossings between two adjacent layers,
+ * including intra-unit crossings between different unions of a multi-partner parent!
  */
 export function countCrossingsBetweenLayers(
   lowerLayer: LayoutUnit[],
-  upperLayer: LayoutUnit[]
+  upperLayer: LayoutUnit[],
+  layered?: LayeredFamilyGraph
 ): number {
   const upperPos = new Map<string, number>();
   upperLayer.forEach((n, idx) => upperPos.set(n.id, idx));
 
+  const unionPortPos = layered
+    ? buildUnionPortPositions(lowerLayer, layered.unionsByUnitId).unionPortPos
+    : null;
+
   const edges: [number, number][] = [];
-  lowerLayer.forEach((node, lowIdx) => {
-    for (const upId of node.upperNeighbors) {
-      const upIdx = upperPos.get(upId);
-      if (upIdx !== undefined) {
-        edges.push([lowIdx, upIdx]);
+
+  if (layered && unionPortPos) {
+    lowerLayer.forEach((node, lowIdx) => {
+      const unions = layered.unionsByUnitId.get(node.id);
+      if (unions && unions.length > 0 && !node.isDummy) {
+        const emittedToUpper = new Set<string>();
+        for (const union of unions) {
+          const portX = unionPortPos.get(union.id) ?? lowIdx;
+          for (const cUnitId of union.childUnitIds) {
+            const upIdx = upperPos.get(cUnitId);
+            if (upIdx !== undefined) {
+              edges.push([portX, upIdx]);
+              emittedToUpper.add(cUnitId);
+            }
+          }
+        }
+        // Also account for dummy-node links from this unit
+        for (const upId of node.upperNeighbors) {
+          if (emittedToUpper.has(upId)) continue;
+          const upIdx = upperPos.get(upId);
+          if (upIdx !== undefined) {
+            const dummyNode = layered.unitById.get(upId);
+            const dummyUnionId = dummyNode?.parentUnionIds[0];
+            const portX = (dummyUnionId ? unionPortPos.get(dummyUnionId) : undefined) ?? lowIdx;
+            edges.push([portX, upIdx]);
+          }
+        }
+      } else {
+        for (const upId of node.upperNeighbors) {
+          const upIdx = upperPos.get(upId);
+          if (upIdx !== undefined) {
+            edges.push([lowIdx, upIdx]);
+          }
+        }
       }
-    }
-  });
+    });
+  } else {
+    lowerLayer.forEach((node, lowIdx) => {
+      for (const upId of node.upperNeighbors) {
+        const upIdx = upperPos.get(upId);
+        if (upIdx !== undefined) {
+          edges.push([lowIdx, upIdx]);
+        }
+      }
+    });
+  }
 
   let crossings = 0;
   for (let i = 0; i < edges.length; i++) {
@@ -56,10 +137,10 @@ export function countCrossingsBetweenLayers(
   return crossings;
 }
 
-function countTotalCrossings(layers: LayoutUnit[][]): number {
+function countTotalCrossings(layers: LayoutUnit[][], layered: LayeredFamilyGraph): number {
   let total = 0;
   for (let r = 0; r < layers.length - 1; r++) {
-    total += countCrossingsBetweenLayers(layers[r], layers[r + 1]);
+    total += countCrossingsBetweenLayers(layers[r], layers[r + 1], layered);
   }
   return total;
 }
@@ -68,23 +149,39 @@ function countTotalCrossings(layers: LayoutUnit[][]): number {
  * Measures normalized horizontal edge span across all adjacent layers so equal-crossing
  * solutions strongly prefer tight, compact parent-above-child alignment (no long spans!).
  */
-function computeNormalizedEdgeSpan(layers: LayoutUnit[][]): number {
+function computeNormalizedEdgeSpan(layers: LayoutUnit[][], layered: LayeredFamilyGraph): number {
   let span = 0;
   for (let r = 0; r < layers.length - 1; r++) {
     const low = layers[r];
     const high = layers[r + 1];
     if (low.length === 0 || high.length === 0) continue;
 
+    const { unionPortPos } = buildUnionPortPositions(low, layered.unionsByUnitId);
     const highPos = new Map<string, number>();
     high.forEach((n, idx) => highPos.set(n.id, high.length > 1 ? idx / (high.length - 1) : 0.5));
 
     low.forEach((n, idx) => {
-      const lowNorm = low.length > 1 ? idx / (low.length - 1) : 0.5;
-      for (const upId of n.upperNeighbors) {
-        const upNorm = highPos.get(upId);
-        if (upNorm !== undefined) {
-          const diff = lowNorm - upNorm;
-          span += diff * diff;
+      const unions = layered.unionsByUnitId.get(n.id);
+      if (unions && unions.length > 0 && !n.isDummy) {
+        for (const u of unions) {
+          const port = unionPortPos.get(u.id) ?? idx;
+          const lowNorm = low.length > 1 ? port / (low.length - 1) : 0.5;
+          for (const cid of u.childUnitIds) {
+            const upNorm = highPos.get(cid);
+            if (upNorm !== undefined) {
+              const diff = lowNorm - upNorm;
+              span += diff * diff;
+            }
+          }
+        }
+      } else {
+        const lowNorm = low.length > 1 ? idx / (low.length - 1) : 0.5;
+        for (const upId of n.upperNeighbors) {
+          const upNorm = highPos.get(upId);
+          if (upNorm !== undefined) {
+            const diff = lowNorm - upNorm;
+            span += diff * diff;
+          }
         }
       }
     });
@@ -102,25 +199,45 @@ function computeBarycenterMedian(positions: number[]): number {
 }
 
 /**
- * Generates a DFS-based initial layer ordering (either starting from bottom roots upward,
- * or from top leaves downward) so multi-start crossing reduction escapes local minima.
+ * Generates a DFS-based initial layer ordering (starting from bottom roots upward,
+ * visiting unions strictly left-to-right so multi-partner children start uncrossed,
+ * or from top leaves downward) to escape local minima.
  */
 function buildDfsInitialOrder(
-  layers: LayoutUnit[][],
-  unitById: Map<string, LayoutUnit>,
+  layered: LayeredFamilyGraph,
   direction: 'bottom-up' | 'top-down'
 ): LayoutUnit[][] {
+  const { layers, unitById, unionsByUnitId } = layered;
   const visited = new Set<string>();
   const visitRank = new Map<string, number>();
   let timer = 0;
+
+  const getOrderedUpper = (node: LayoutUnit): string[] => {
+    const unions = unionsByUnitId.get(node.id);
+    if (!unions || unions.length === 0) return node.upperNeighbors;
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const u of unions) {
+      for (const cid of u.childUnitIds) {
+        if (node.upperNeighbors.includes(cid) && !seen.has(cid)) {
+          seen.add(cid);
+          ordered.push(cid);
+        }
+      }
+    }
+    for (const nb of node.upperNeighbors) {
+      if (!seen.has(nb)) ordered.push(nb);
+    }
+    return ordered;
+  };
 
   const dfs = (id: string) => {
     if (visited.has(id)) return;
     visited.add(id);
     visitRank.set(id, timer++);
     const node = unitById.get(id)!;
-    const primary = direction === 'bottom-up' ? node.upperNeighbors : node.lowerNeighbors;
-    const secondary = direction === 'bottom-up' ? node.lowerNeighbors : node.upperNeighbors;
+    const primary = direction === 'bottom-up' ? getOrderedUpper(node) : node.lowerNeighbors;
+    const secondary = direction === 'bottom-up' ? node.lowerNeighbors : getOrderedUpper(node);
     for (const nb of primary) dfs(nb);
     for (const nb of secondary) dfs(nb);
   };
@@ -147,19 +264,20 @@ function buildDfsInitialOrder(
 }
 
 /**
- * STEP 3: Multi-Start Crossing Reduction (Barycenter / Median + Adjacent & Family-Block Swaps)
- * - Runs crossing reduction from 3 complementary starting permutations (component+birth,
- *   bottom-up DFS, top-down DFS) to escape local minima on complex multi-family trees.
- * - Keeps sibling blocks contiguous and tests swapping whole sibling blocks to eliminate
- *   cross-family X-crossings.
- * - Orients partners inside Virtual Pair Units so marriage bridges face their own parents
- *   and in-law spouses stand on the OUTER edge of their sibling block.
+ * STEP 3: Multi-Start Union-Aware Crossing Reduction
+ * - Uses exact fractional port positions for multi-partner unions (`[A]—[P]—[B]`) so children
+ *   of different marriages never cross and stay strictly grouped under their exact union anchor.
+ * - Runs from 3 complementary seeds + bidirectional barycenter/median sweeps + adjacent unit
+ *   transposes + whole sibling-block swaps.
+ * - Orients 2-person couples so bridge spouses face their own parents and in-law spouses sit on
+ *   the outer edge of their sibling block (strictly preserving `[A]—[P]—[B]` multi-partner units).
  */
 export function reduceCrossings(
   layered: LayeredFamilyGraph,
-  sweeps = 8
+  sweeps = 10,
+  measuredDimensions?: Record<string, { width: number; height: number }>
 ): LayoutUnit[][] {
-  const { layers, unitById, personParentUnits } = layered;
+  const { layers, unitById } = layered;
   const compIdByUnit = computeUndirectedComponents(unitById);
 
   const startComponentOrder = layers.map((layer) =>
@@ -172,12 +290,12 @@ export function reduceCrossings(
     })
   );
 
-  const startBottomUpDfs = buildDfsInitialOrder(layers, unitById, 'bottom-up');
-  const startTopDownDfs = buildDfsInitialOrder(layers, unitById, 'top-down');
+  const startBottomUpDfs = buildDfsInitialOrder(layered, 'bottom-up');
+  const startTopDownDfs = buildDfsInitialOrder(layered, 'top-down');
 
-  const candidates = [startComponentOrder, startBottomUpDfs, startTopDownDfs];
+  const candidates = [startBottomUpDfs, startComponentOrder, startTopDownDfs];
 
-  let globalBest: LayoutUnit[][] = startComponentOrder.map((l) => [...l]);
+  let globalBest: LayoutUnit[][] = startBottomUpDfs.map((l) => [...l]);
   let globalBestCrossings = Infinity;
   let globalBestSpan = Infinity;
 
@@ -187,9 +305,9 @@ export function reduceCrossings(
   };
 
   for (const seed of candidates) {
-    const solved = runCrossingSweeps(seed, sweeps);
-    const c = countTotalCrossings(solved);
-    const s = computeNormalizedEdgeSpan(solved);
+    const solved = runCrossingSweeps(seed, layered, sweeps);
+    const c = countTotalCrossings(solved, layered);
+    const s = computeNormalizedEdgeSpan(solved, layered);
     if (isBetter(c, s, globalBestCrossings, globalBestSpan)) {
       globalBestCrossings = c;
       globalBestSpan = s;
@@ -197,21 +315,25 @@ export function reduceCrossings(
     }
   }
 
-  // Final spouse orientation inside Virtual Pair Units
-  orientSpousesInUnits(globalBest, personParentUnits);
+  // Final spouse orientation inside 2-person Virtual Pair Units (strictly preserves multi-partner units!)
+  orientSpousesInUnits(globalBest, layered, measuredDimensions);
 
   return globalBest;
 }
 
-function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): LayoutUnit[][] {
+function runCrossingSweeps(
+  initialLayers: LayoutUnit[][],
+  layered: LayeredFamilyGraph,
+  sweeps: number
+): LayoutUnit[][] {
   const working: LayoutUnit[][] = initialLayers.map((l) => [...l]);
   let best: LayoutUnit[][] = working.map((l) => [...l]);
-  let bestCrossings = countTotalCrossings(working);
-  let bestSpan = computeNormalizedEdgeSpan(working);
+  let bestCrossings = countTotalCrossings(working, layered);
+  let bestSpan = computeNormalizedEdgeSpan(working, layered);
 
   const snapshotIfBetter = () => {
-    const c = countTotalCrossings(working);
-    const s = computeNormalizedEdgeSpan(working);
+    const c = countTotalCrossings(working, layered);
+    const s = computeNormalizedEdgeSpan(working, layered);
     if (c < bestCrossings || (c === bestCrossings && s < bestSpan - 1e-6)) {
       bestCrossings = c;
       bestSpan = s;
@@ -224,19 +346,21 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
     const refLayer = working[refIdx];
     if (layer.length <= 1 || refLayer.length === 0) return;
 
-    const refPos = new Map<string, number>();
-    refLayer.forEach((n, idx) => refPos.set(n.id, idx));
+    const { unitPos: refPos, unionPortPos: refUnionPort } = buildUnionPortPositions(
+      refLayer,
+      layered.unionsByUnitId
+    );
 
-    const bridgeLeftOfParent = new Set<string>();
-    const bridgeRightOfParent = new Set<string>();
+    const bridgeLeftOfUnion = new Set<string>();
+    const bridgeRightOfUnion = new Set<string>();
     if (isUpward) {
       for (const node of layer) {
-        if (!node.isDummy && node.lowerNeighbors.length >= 2) {
-          const sortedLow = [...node.lowerNeighbors].sort(
-            (a, b) => (refPos.get(a) ?? 0) - (refPos.get(b) ?? 0)
+        if (!node.isDummy && node.parentUnionIds.length >= 2) {
+          const sortedUnions = [...node.parentUnionIds].sort(
+            (a, b) => (refUnionPort.get(a) ?? 0) - (refUnionPort.get(b) ?? 0)
           );
-          bridgeRightOfParent.add(sortedLow[0]);
-          bridgeLeftOfParent.add(sortedLow[sortedLow.length - 1]);
+          bridgeRightOfUnion.add(sortedUnions[0]);
+          bridgeLeftOfUnion.add(sortedUnions[sortedUnions.length - 1]);
         }
       }
     }
@@ -246,10 +370,25 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
 
     const scoreById = new Map<string, number>();
     for (const node of layer) {
-      const neighbors = isUpward ? node.lowerNeighbors : node.upperNeighbors;
-      const positions = neighbors
-        .map((id) => refPos.get(id))
-        .filter((pos): pos is number => pos !== undefined);
+      let positions: number[] = [];
+
+      if (isUpward) {
+        // Use exact parent UnionSpec fractional port positions!
+        if (node.parentUnionIds.length > 0) {
+          positions = node.parentUnionIds
+            .map((uid) => refUnionPort.get(uid))
+            .filter((pos): pos is number => pos !== undefined);
+        }
+        if (positions.length === 0) {
+          positions = node.lowerNeighbors
+            .map((id) => refPos.get(id))
+            .filter((pos): pos is number => pos !== undefined);
+        }
+      } else {
+        positions = node.upperNeighbors
+          .map((id) => refPos.get(id))
+          .filter((pos): pos is number => pos !== undefined);
+      }
 
       if (positions.length === 0) {
         scoreById.set(node.id, currPos.get(node.id) ?? 0);
@@ -258,13 +397,13 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
 
       let score = computeBarycenterMedian(positions);
 
-      // Keep single-parent siblings clustered on the non-bridge side of their parent
-      if (isUpward && !node.isDummy && neighbors.length === 1) {
-        const pId = neighbors[0];
-        if (bridgeRightOfParent.has(pId) && !bridgeLeftOfParent.has(pId)) {
-          score -= 0.18;
-        } else if (bridgeLeftOfParent.has(pId) && !bridgeRightOfParent.has(pId)) {
-          score += 0.18;
+      // Keep single-union siblings clustered on the non-bridge side of their parent union
+      if (isUpward && !node.isDummy && node.parentUnionIds.length === 1) {
+        const uId = node.parentUnionIds[0];
+        if (bridgeRightOfUnion.has(uId) && !bridgeLeftOfUnion.has(uId)) {
+          score -= 0.08;
+        } else if (bridgeLeftOfUnion.has(uId) && !bridgeRightOfUnion.has(uId)) {
+          score += 0.08;
         }
       }
 
@@ -278,16 +417,16 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
       return (currPos.get(a.id) ?? 0) - (currPos.get(b.id) ?? 0);
     });
 
-    // Adjacent single-unit transpose refinement
     const layerCrossingCost = () =>
-      (layerIdx > 0 ? countCrossingsBetweenLayers(working[layerIdx - 1], layer) : 0) +
+      (layerIdx > 0 ? countCrossingsBetweenLayers(working[layerIdx - 1], layer, layered) : 0) +
       (layerIdx < working.length - 1
-        ? countCrossingsBetweenLayers(layer, working[layerIdx + 1])
+        ? countCrossingsBetweenLayers(layer, working[layerIdx + 1], layered)
         : 0);
 
+    // Adjacent single-unit transpose refinement
     let improved = true;
     let guard = 0;
-    while (improved && guard < 16) {
+    while (improved && guard < 18) {
       improved = false;
       guard++;
       for (let i = 0; i < layer.length - 1; i++) {
@@ -308,20 +447,17 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
       }
     }
 
-    // Contiguous sibling-block swap refinement (escapes multi-unit family X-crossing local minima!)
+    // Contiguous union-sibling block swap refinement (grouped by exact parent Union ID!)
+    const blockKeyOf = (node: LayoutUnit) =>
+      !node.isDummy && node.parentUnionIds.length === 1
+        ? `union:${node.parentUnionIds[0]}`
+        : `unit:${node.id}`;
+
     const blocks: LayoutUnit[][] = [];
     for (const node of layer) {
-      const key =
-        !node.isDummy && node.realParentUnitIds.length === 1
-          ? `p:${node.realParentUnitIds[0]}`
-          : `u:${node.id}`;
+      const key = blockKeyOf(node);
       const lastBlock = blocks[blocks.length - 1];
-      const lastKey =
-        lastBlock && !lastBlock[0].isDummy && lastBlock[0].realParentUnitIds.length === 1
-          ? `p:${lastBlock[0].realParentUnitIds[0]}`
-          : lastBlock
-            ? `u:${lastBlock[0].id}`
-            : null;
+      const lastKey = lastBlock ? blockKeyOf(lastBlock[0]) : null;
       if (lastBlock && lastKey === key) {
         lastBlock.push(node);
       } else {
@@ -341,7 +477,6 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
           blocks[i] = blocks[i + 1];
           blocks[i + 1] = tmp;
 
-          // Apply swapped blocks into layer
           const flattened = blocks.flat();
           for (let k = 0; k < flattened.length; k++) layer[k] = flattened[k];
 
@@ -349,7 +484,6 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
           if (after < before) {
             blockImproved = true;
           } else {
-            // Revert
             blocks[i + 1] = blocks[i];
             blocks[i] = tmp;
             const reverted = blocks.flat();
@@ -377,8 +511,19 @@ function runCrossingSweeps(initialLayers: LayoutUnit[][], sweeps: number): Layou
 
 function orientSpousesInUnits(
   layers: LayoutUnit[][],
-  personParentUnits: Map<string, Set<string>>
+  layered: LayeredFamilyGraph,
+  measuredDimensions?: Record<string, { width: number; height: number }>
 ): void {
+  const { personParentUnits, personParentUnionId, unionsByUnitId } = layered;
+
+  const unionPortByLayer = new Map<string, number>();
+  for (const layer of layers) {
+    const { unionPortPos } = buildUnionPortPositions(layer, unionsByUnitId);
+    for (const [uid, pos] of unionPortPos.entries()) {
+      unionPortByLayer.set(uid, pos);
+    }
+  }
+
   const posInLayer = new Map<string, number>();
   for (const layer of layers) {
     layer.forEach((u, idx) => posInLayer.set(u.id, idx));
@@ -386,50 +531,61 @@ function orientSpousesInUnits(
 
   for (let r = 1; r < layers.length; r++) {
     const layer = layers[r];
-    const bridgeLeftOfParent = new Set<string>();
-    const bridgeRightOfParent = new Set<string>();
+    const bridgeLeftOfUnion = new Set<string>();
+    const bridgeRightOfUnion = new Set<string>();
 
-    // 1. Orient marriage bridge couples so each partner faces their own parents
+    // 1. Orient 2-person marriage-bridge couples so each partner faces their own parents
+    //    (Never alters 3+ member multi-partner clusters like [A]—[P]—[B]!)
     for (const unit of layer) {
       if (unit.isDummy || unit.members.length !== 2) continue;
-      if (unit.realParentUnitIds.length >= 2) {
-        const sortedParents = [...unit.realParentUnitIds].sort(
-          (a, b) => (posInLayer.get(a) ?? 0) - (posInLayer.get(b) ?? 0)
+      if (unit.parentUnionIds.length >= 2) {
+        const sortedUnions = [...unit.parentUnionIds].sort(
+          (a, b) => (unionPortByLayer.get(a) ?? 0) - (unionPortByLayer.get(b) ?? 0)
         );
-        const leftP = sortedParents[0];
-        const rightP = sortedParents[sortedParents.length - 1];
-        bridgeRightOfParent.add(leftP);
-        bridgeLeftOfParent.add(rightP);
+        const leftU = sortedUnions[0];
+        const rightU = sortedUnions[sortedUnions.length - 1];
+        bridgeRightOfUnion.add(leftU);
+        bridgeLeftOfUnion.add(rightU);
 
         const [m0, m1] = unit.members;
-        const m0FromRight = personParentUnits.get(m0)?.has(rightP) ?? false;
-        const m1FromLeft = personParentUnits.get(m1)?.has(leftP) ?? false;
-        if (m0FromRight && m1FromLeft) {
+        const m0Union = personParentUnionId.get(m0);
+        const m1Union = personParentUnionId.get(m1);
+        if (m0Union === rightU && m1Union === leftU) {
           unit.members = [m1, m0];
         }
       }
     }
 
-    // 2. Orient in-law spouses to the OUTER side of single-parent sibling blocks
-    const siblingsByParent = new Map<string, LayoutUnit[]>();
+    // 2. Orient in-law spouses of 2-person couples to the OUTER edge of their union's sibling block
+    //    (Skip units that themselves own >= 2 distinct unions, e.g. single-parent + couple, so their
+    //    children stay aligned with their already-ordered internal union ports.)
+    const siblingsByUnion = new Map<string, LayoutUnit[]>();
     for (const unit of layer) {
-      if (unit.isDummy || unit.realParentUnitIds.length !== 1) continue;
-      const pid = unit.realParentUnitIds[0];
-      const list = siblingsByParent.get(pid) ?? [];
+      if (unit.isDummy || unit.parentUnionIds.length !== 1) continue;
+      const uid = unit.parentUnionIds[0];
+      const list = siblingsByUnion.get(uid) ?? [];
       list.push(unit);
-      siblingsByParent.set(pid, list);
+      siblingsByUnion.set(uid, list);
     }
 
-    for (const [pid, siblings] of siblingsByParent.entries()) {
-      const hasBridgeRight = bridgeRightOfParent.has(pid);
-      const hasBridgeLeft = bridgeLeftOfParent.has(pid);
+    for (const [uid, siblings] of siblingsByUnion.entries()) {
+      const hasBridgeRight = bridgeRightOfUnion.has(uid);
+      const hasBridgeLeft = bridgeLeftOfUnion.has(uid);
 
       siblings.forEach((unit, idx) => {
         if (unit.members.length !== 2) return;
+        if ((unionsByUnitId.get(unit.id)?.length ?? 0) >= 2) return;
         const [m0, m1] = unit.members;
-        const m0IsChild = personParentUnits.get(m0)?.has(pid) ?? false;
-        const m1IsChild = personParentUnits.get(m1)?.has(pid) ?? false;
-        if (m0IsChild === m1IsChild) return;
+        const m0IsChild = personParentUnionId.get(m0) === uid;
+        const m1IsChild = personParentUnionId.get(m1) === uid;
+        if (m0IsChild === m1IsChild) {
+          // Fallback check via parent unit
+          const pid = layered.unionById.get(uid)?.unitId;
+          if (!pid) return;
+          const p0 = personParentUnits.get(m0)?.has(pid) ?? false;
+          const p1 = personParentUnits.get(m1)?.has(pid) ?? false;
+          if (p0 === p1) return;
+        }
 
         const childId = m0IsChild ? m0 : m1;
         const spouseId = m0IsChild ? m1 : m0;
@@ -445,6 +601,18 @@ function orientSpousesInUnits(
 
         unit.members = spouseOnLeft ? [spouseId, childId] : [childId, spouseId];
       });
+    }
+  }
+
+  // Recompute exact union anchor offsets in case any 2-person couple flipped
+  for (const layer of layers) {
+    for (const unit of layer) {
+      const unions = unionsByUnitId.get(unit.id);
+      if (!unions) continue;
+      for (const u of unions) {
+        u.anchorOffsetX = computeUnionAnchorOffsetX(unit, u.parentIds, measuredDimensions);
+      }
+      unions.sort((a, b) => a.anchorOffsetX - b.anchorOffsetX || a.chronologicalOrder - b.chronologicalOrder);
     }
   }
 }
